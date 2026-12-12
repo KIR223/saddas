@@ -3,7 +3,7 @@ from collections import Counter
 from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
-from extract import FIELDS, GROUP, HEADER, PAIR_PREFIX, pair_numbers, table_changes
+from extract import FIELDS, GROUP, HEADER, PAIR_PREFIX, dash_pairs, group_blocks, pair_numbers, table_changes, text_dash_only
 
 MOSCOW = ZoneInfo("Europe/Moscow")
 MONTHS = "января февраля марта апреля мая июня июля августа сентября октября ноября декабря".split()
@@ -65,7 +65,8 @@ def choose_date(record, change, evening_pdfs):
     result = record["result"]
     day = stamp.date()
     literal = {numeric_date(d, day) for d in HEADER.findall(record["text"])}
-    for value in (result["header_date"], change["date"]):
+    model_dates = () if change.get("_confirmed_dash") else (result["header_date"], change["date"])
+    for value in model_dates:
         if not value:
             continue
         if not result["is_pdf"] and not record["visual"]:
@@ -109,7 +110,54 @@ def resolve_group(change, groups):
     return matches[0]
 
 
+def matching_line(blocks, change, number):
+    group = norm(change["group"] or "")
+    if change["subgroup"] and "/" not in group:
+        group += "/" + norm(change["subgroup"]).lstrip("/")
+    details = norm(number.string[number.end():].strip(" -–—"))
+    if not details:
+        return None
+    for order, raw_group, line in blocks:
+        if norm(raw_group) != group:
+            continue
+        row = PAIR_PREFIX.match(line)
+        if (row and set(pair_numbers(row[1])) == set(change["pairs"])
+                and details in norm(row.string[row.end():].strip(" -–—"))):
+            return order, line
+    return None
+
+
+def post_changes(record):
+    result = record["result"]
+    model_changes = [] if result["problems"] else result["changes"]
+    blocks = list(group_blocks(record["text"]))
+    cancellations = []
+    for order, group, line in blocks:
+        pairs = dash_pairs(line)
+        if pairs:
+            cancellations.append((order, {
+                "date": None, "group": group, "subgroup": None, "pairs": pairs, "action": "cancel",
+                **dict.fromkeys(FIELDS), "changed": [], "quote": line, "review": False,
+                "_confirmed_dash": True,
+            }))
+    if not cancellations:
+        return model_changes
+
+    # Ignore model interpretations of a dash. The authenticated text is the
+    # authority, including the order of instructions inside a single post.
+    updates = []
+    for change in model_changes:
+        if not result["is_pdf"] and not record["visual"] and dash_pairs(change["quote"]):
+            continue
+        number = PAIR_PREFIX.match(change["quote"].strip()) if not result["is_pdf"] else None
+        match = matching_line(blocks, change, number) if number else None
+        updates.append((match[0] if match else -1, change))
+    return [change for _, change in sorted(updates + cancellations, key=lambda item: item[0])]
+
+
 def check_change(record, change):
+    if change.get("_confirmed_dash"):
+        return
     if change["review"] or change["action"] not in {"update", "cancel"} or not change["pairs"]:
         raise ValueError("Действие требует проверки")
     if not re.fullmatch(GROUP, change["group"] or "", re.I):
@@ -123,25 +171,10 @@ def check_change(record, change):
     if result["is_pdf"] and "structured_pdf" not in result:
         raise ValueError("Для PDF не подтверждена связь полей с одной строкой")
     if not result["is_pdf"] and not record["visual"]:
-        block = None
-        quote = norm(quoted_pairs.string[quoted_pairs.end():].strip(" -–—"))
-        wanted = {norm(change["group"])}
-        if change["subgroup"] and "/" not in change["group"]:
-            wanted = {norm(f'{change["group"]}/{change["subgroup"].lstrip("/")}')}
-        for line in record["text"].splitlines():
-            if re.fullmatch(GROUP, line.strip(), re.I):
-                block = norm(line)
-                continue
-            raw = PAIR_PREFIX.match(line.strip())
-            if block in wanted and raw and set(pair_numbers(raw[1])) == set(change["pairs"]):
-                details = raw.string[raw.end():].strip(" -–—")
-                # Match the entire pair numbering and the description within
-                # the right group. Ignore spacing and the optional hyphen.
-                if quote in norm(details):
-                    change["quote"] = line.strip()
-                    break
-        else:
+        match = matching_line(group_blocks(record["text"]), change, quoted_pairs)
+        if match is None:
             raise ValueError("Фрагмент не найден в блоке указанной группы")
+        change["quote"] = match[1]
     changed = change["changed"]
     if change["action"] == "update" and not changed and not result["is_pdf"] and not record["visual"]:
         changed = [field for field in FIELDS if change[field] and norm(change[field]) in norm(change["quote"])]
@@ -175,11 +208,11 @@ def build_plan(conn, records):
                           "header_date": None, "problems": []}
                 record = {**record, "result": result}
         source = {"id": source_id, "published": record["published"]}
+        changes = post_changes(record)
         for problem in result["problems"]:
-            reviews.append({**source, "reason": problem})
-        if result["problems"]:
-            continue
-        if result["is_pdf"]:
+            if problem != "В кандидате не удалось выделить ни одной правки" or not text_dash_only(record["text"]):
+                reviews.append({**source, "reason": problem})
+        if result["is_pdf"] and (changes or not result["problems"]):
             try:
                 stamp = datetime.fromisoformat(record["published"])
                 target = pdf_date(result, stamp.date())
@@ -188,20 +221,21 @@ def build_plan(conn, records):
             except ValueError as exc:
                 reviews.append({**source, "reason": str(exc)})
                 continue
-        ordered.append((source, record))
+        if changes:
+            ordered.append((source, record, changes))
     ordered.sort(key=lambda item: (
         not item[1]["result"]["is_pdf"], item[0]["published"], item[1]["order"], item[0]["id"]))
     overrides = {}
-    for source, record in ordered:
+    for source, record, changes in ordered:
         structured = record["result"].get("structured_pdf")
         pdf_slots = {}
         if structured:
-            for change in record["result"]["changes"]:
+            for change in changes:
                 if change["action"] == "update":
                     for pair in change["pairs"]:
                         pdf_slots.setdefault((norm(change["group"]), pair), set()).add(
                             tuple(change[field] for field in FIELDS))
-        for raw_change in record["result"]["changes"]:
+        for raw_change in changes:
             change = dict(raw_change)
             evidence = {**source, "quote": change["quote"], "files": record["files"]}
             try:
@@ -225,19 +259,21 @@ def build_plan(conn, records):
                 existing = overrides.get(key)
                 has_subject = ("subject" in change["changed"] and change["subject"]) or (
                     existing and existing["values"].get("subject"))
-                if counts[pair] > 1 or (not counts[pair] and not has_subject and not existing):
+                cancel = change["action"] == "cancel"
+                if not cancel and (counts[pair] > 1 or (not counts[pair] and not has_subject and not existing)):
                     reviews.append({**evidence, "group": group, "pair": pair,
                                     "reason": "Неоднозначная пара или свободный слот без предмета"})
                     continue
                 row = overrides.setdefault(key, {"cancelled": False, "values": {}, "sources": {}})
-                if change["action"] == "cancel":
-                    row["cancelled"] = True
-                    row["sources"]["cancelled"] = evidence
-                elif row["cancelled"]:
-                    reviews.append({**evidence, "group": group, "pair": pair,
-                                    "reason": "Замена после отмены требует подтверждения восстановления пары"})
-                    continue
+                if cancel:
+                    row.update(cancelled=True, values={}, sources={"cancelled": evidence})
                 else:
+                    if row["cancelled"]:
+                        if "subject" not in change["changed"] or not change["subject"]:
+                            reviews.append({**evidence, "group": group, "pair": pair,
+                                            "reason": "После отмены для восстановления нужен предмет"})
+                            continue
+                        row.update(cancelled=False, values={}, sources={})
                     for field in change["changed"]:
                         row["values"][field] = change[field] or ""
                         row["sources"][field] = evidence

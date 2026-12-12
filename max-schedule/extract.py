@@ -20,7 +20,6 @@ NOTICE = re.compile(r"(?i)\b(?:распоряжение|замен[аы]|изм�
 DATE = r"\d{1,2}\.\d{1,2}(?:\.\d{4})?"
 PDF_NAME = re.compile(rf"(?i)(?<!\d)({DATE})(?!\d)")
 HEADER = re.compile(rf"(?im)^[ \t]*(?:на[ \t]+)?({DATE})[ \t]*(?:г\.?)?[ \t]*(?:$|(?=[:—]))")
-DASH = re.compile(r"(?m)^\s*\d{1,2}(?:[ ,]+\d{1,2})*\s*[-–—]\s*$")
 FIELDS = ("subject", "teacher", "room")
 EMPTY_STRING = {"type": ["string", "null"], "minLength": 1, "maxLength": 500}
 PROPERTIES = {
@@ -111,6 +110,32 @@ def pair_numbers(numbering):
             return []
         result.extend(range(bounds[0], bounds[-1] + 1))
     return list(dict.fromkeys(result))
+
+
+def dash_pairs(line):
+    stripped = line.strip()
+    if stripped[-1:] not in {"-", "–", "—"}:
+        return []
+    match = PAIR_PREFIX.fullmatch(stripped[:-1].rstrip())
+    return pair_numbers(match[1]) if match else []
+
+
+def group_blocks(text):
+    group = None
+    for order, line in enumerate(text.splitlines()):
+        line = line.strip()
+        if re.fullmatch(GROUP, line, re.I):
+            group = line
+        elif group and line:
+            yield order, group, line
+
+
+def text_dash_only(text):
+    body = [line.strip() for line in text.splitlines()
+            if line.strip() and not re.fullmatch(GROUP, line.strip(), re.I)
+            and not HEADER.fullmatch(line.strip())]
+    blocks = list(group_blocks(text))
+    return bool(body) and len(body) == len(blocks) and all(dash_pairs(line) for _, _, line in blocks)
 
 
 def table_changes(pdf_text):
@@ -227,7 +252,7 @@ def extract(post, attachments, model=make_request):
     structured = table_changes(pdf_text) if is_pdf and len(attachments) == 1 and not images else None
     if not problems and structured is not None:
         answer["changes"] = structured
-    elif not problems:
+    elif not problems and not (not attachments and text_dash_only(text)):
         content = [{"type": "text", "text": f"Текст поста:\n{text}\n\nСодержимое PDF:\n{pdf_text}"}, *images]
         answer = model(content)
         validate(answer, SCHEMA)

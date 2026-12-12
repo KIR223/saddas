@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from extract import candidate, extract
+from extract import candidate, dash_pairs, extract
 from service import BACKEND, import_posts
 from app.db import resolve_day
 from app.migrations import apply_migrations
@@ -88,16 +88,45 @@ class ImportTests(unittest.TestCase):
             sources = json.loads(conn.execute("SELECT sources FROM max_schedule_overrides").fetchone()[0])
             self.assertTrue(sources["room"]["id"].endswith("id:late"))
 
-    def test_subgroup_and_dash_are_reviewed(self):
+    def test_ambiguous_subgroup_is_reviewed_and_dash_is_cancelled(self):
         first = {"id": "1", "publicationDate": "2026-12-11", "displayTime": "10:00", "text": "ЮР-2413\n2 Право"}
         second = {**first, "id": "2", "text": "БО-254\n2-"}
         report = self.run_import([second, first], {
             "1": change("ЮР-2413", [2], "2 Право", subject="Право"),
             "2": {**change("БО-254", [2], "2-"), "action": "cancel"},
         })
-        self.assertFalse(report["pairs_changed"])
-        self.assertEqual(len(report["review"]), 2)
+        self.assertEqual(report["pairs_changed"], [
+            {"date": "2026-12-11", "group": "БО-254", "pair": 2, "removed": False},
+        ])
+        self.assertEqual(report["decisions"][0]["action"], "cancel")
+        self.assertEqual(len(report["review"]), 1)
         self.assertFalse(candidate({"text": "1 место — студент группы БО-254", "media": [{"type": "photo"}]}))
+
+    def test_dash_ranges_do_not_need_model_and_later_update_can_restore(self):
+        for line, expected in {
+            "5 -": [5], "1,2–": [1, 2], "4-5-": [4, 5],
+            "1-Русский язык Рынковенко 206": [], "1-4": [], "-": [], "13-": [],
+        }.items():
+            self.assertEqual(dash_pairs(line), expected, line)
+
+        earlier = {"id": "cancel", "publicationDate": "2026-12-10", "displayTime": "19:00",
+                   "text": "БО-254\n2,4-\n5-6-"}
+        later = {**earlier, "id": "restore", "displayTime": "19:30",
+                 "text": "БО-254\n2-Русский язык Рынковенко 206"}
+        self.assertEqual(extract(earlier, [], model=lambda _: self.fail("unexpected model call"))["changes"], [])
+        report = self.run_import([later, earlier], {
+            "restore": change("БО-254", [2], "2-Русский язык Рынковенко 206",
+                              subject="Русский язык", teacher="Рынковенко", room="206"),
+        }, True)
+        self.assertFalse(report["review"])
+        with sqlite3.connect(self.db) as conn:
+            rows = conn.execute("SELECT on_date, pair, cancelled, subject FROM max_schedule_overrides ORDER BY pair")
+            self.assertEqual(rows.fetchall(), [
+                ("2026-12-11", 2, 0, "Русский язык"),
+                ("2026-12-11", 4, 1, None),
+                ("2026-12-11", 5, 1, None),
+                ("2026-12-11", 6, 1, None),
+            ])
 
     def test_equal_times_added_slots_and_date_scope(self):
         def post(body, stamp="16:00", day="2026-12-10"):

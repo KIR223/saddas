@@ -243,8 +243,8 @@ def resolve_day(group_name: str, day: str, week: str, on_date: str) -> tuple[lis
     template_counts = Counter(row["pair"] for row in template)
     max_by_pair = {
         row["pair"]: row for row in max_overrides
-        if template_counts[row["pair"]] == 1 or (
-            not template_counts[row["pair"]] and (row["subject"] or row["cancelled"])
+        if row["cancelled"] or template_counts[row["pair"]] == 1 or (
+            not template_counts[row["pair"]] and row["subject"]
         )
     }
 
