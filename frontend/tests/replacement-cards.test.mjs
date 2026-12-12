@@ -20,9 +20,9 @@ for(const render of [renderLessonCard,renderWeekLesson]){
   assert.equal(ordinary.classList.contains('is-changed'),false);
   assert.ok(!text(ordinary).includes('Замена'));
   const replaced=render({...lesson,replaced:true,original:{...lesson,subject:'Прежний предмет'}},{isChanged:false});
-  assert.equal(replaced.classList.contains('is-changed'),false);
-  assert.ok(!text(replaced).includes('Замена'));
+  assert.equal(replaced.classList.contains('is-changed'),true);
+  assert.ok(text(replaced).includes('Замена'));
   assert.ok(text(replaced).includes('Физика'));
-  assert.ok(!text(replaced).includes('было:'));
+
 }
-console.log('schedule changes render silently: OK');
+console.log('replacement cards use the server marker: OK');

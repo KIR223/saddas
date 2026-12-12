@@ -254,15 +254,6 @@ def resolve_day(group_name: str, day: str, week: str, on_date: str) -> tuple[lis
     applied: set[int] = set()
     for row in template:
         pair = row["pair"]
-        if pair in by_pair:
-            if pair in applied:
-                continue
-            applied.add(pair)
-            change = by_pair[pair]
-            if change["cancelled"]:
-                continue
-            pairs.append(resolved_override(change))
-            continue
         change = max_by_pair.get(pair)
         if change is not None:
             if change["cancelled"]:
@@ -274,9 +265,18 @@ def resolve_day(group_name: str, day: str, week: str, on_date: str) -> tuple[lis
             }
             pairs.append(resolved_override(row))
             continue
+        if pair in by_pair:
+            if pair in applied:
+                continue
+            applied.add(pair)
+            change = by_pair[pair]
+            if change["cancelled"]:
+                continue
+            pairs.append(resolved_override(change))
+            continue
         pairs.append({**_pair_dict(row), "replaced": False, "original": None})
     for pair, change in by_pair.items():
-        if pair in applied or change["cancelled"]:
+        if pair in max_by_pair or pair in applied or change["cancelled"]:
             continue
         pairs.append(resolved_override(change))
     pairs.sort(key=lambda item: item["pair"])

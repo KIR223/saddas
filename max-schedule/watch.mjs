@@ -74,18 +74,30 @@ function hideConsole() {
   consoleWanted = false;
   const child = consoleChild;
   if (child && !consoleClosing) {
-    consoleClosing = new Promise(resolve => child.once('close', resolve)).finally(() => {
-      if (consoleChild === child) consoleChild = undefined;
-      consoleClosing = undefined;
-    });
-    if (child.pid) {
-      // The WebSocket proxy can fork per-connection workers.
+    const signalConsole = signal => {
+      if (!child.pid) return;
       try {
-        process.kill(-child.pid, 'SIGTERM');
+        process.kill(-child.pid, signal);
       } catch (error) {
         if (error.code !== 'ESRCH') throw error;
       }
-    }
+    };
+    // VNC workers can ignore SIGTERM after a WebSocket session. Cap the wait
+    // so the authenticated snapshot can reach the importer.
+    let timer;
+    const closed = new Promise(resolve => child.once('close', resolve));
+    const deadline = new Promise(resolve => {
+      timer = setTimeout(() => {
+        signalConsole('SIGKILL');
+        resolve();
+      }, 3000);
+    });
+    consoleClosing = Promise.race([closed, deadline]).finally(() => {
+      clearTimeout(timer);
+      if (consoleChild === child) consoleChild = undefined;
+      consoleClosing = undefined;
+    });
+    signalConsole('SIGTERM');
   }
   return consoleClosing;
 }

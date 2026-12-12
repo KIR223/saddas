@@ -192,10 +192,6 @@ def build_plan(conn, records):
                 if counts[pair] != 1:
                     reviews.append({**evidence, "group": group, "pair": pair, "reason": "Целевая пара отсутствует или неоднозначна"})
                     continue
-                manual = conn.execute(
-                    "SELECT 1 FROM lesson_overrides WHERE on_date=? AND group_name=? AND pair=?", key).fetchone()
-                if manual:
-                    reviews.append({**evidence, "group": group, "pair": pair, "reason": "Приоритет ручного исключения"})
                 row = overrides.setdefault(key, {"cancelled": False, "values": {}, "sources": {}})
                 if change["action"] == "cancel":
                     row["cancelled"] = True
@@ -208,6 +204,6 @@ def build_plan(conn, records):
                     for field in change["changed"]:
                         row["values"][field] = change[field] or ""
                         row["sources"][field] = evidence
-                decisions.append({**evidence, "group": group, "pair": pair, "masked_by_manual": bool(manual),
+                decisions.append({**evidence, "group": group, "pair": pair,
                                   "action": change["action"], "fields": {f: change[f] for f in change["changed"]}})
     return overrides, decisions, reviews

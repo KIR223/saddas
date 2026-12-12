@@ -65,6 +65,9 @@ class ImportTests(unittest.TestCase):
         responses = {"early": change("БО-254", [2], "2 Алгебра 401", subject="Алгебра", room="401"),
                      "late": change("БО-254", [2], "2 аудитория 402", room="402")}
         posts = [late, early]
+        with sqlite3.connect(self.db) as conn:
+            conn.execute("INSERT INTO lesson_overrides(on_date, group_name, pair, cancelled) VALUES (?, ?, ?, ?)",
+                         ("2026-12-11", "БО-254", 2, 1))
         original = self.db.read_bytes()
         self.assertEqual(len(self.run_import(posts, responses)["pairs_changed"]), 1)
         self.assertEqual(self.db.read_bytes(), original)
@@ -77,6 +80,8 @@ class ImportTests(unittest.TestCase):
             pairs, custom = resolve_day("БО-254", "Пятница", "red", "2026-12-11")
         actual = next(pair for pair in pairs if pair["pair"] == 2)
         self.assertTrue(custom)
+        self.assertTrue(actual["replaced"])
+        self.assertEqual(actual["original"]["subject"], "Литература")
         self.assertEqual((actual["subject"], actual["room"]), ("Геометрия", "402"))
         with sqlite3.connect(self.db) as conn:
             sources = json.loads(conn.execute("SELECT sources FROM max_schedule_overrides").fetchone()[0])
