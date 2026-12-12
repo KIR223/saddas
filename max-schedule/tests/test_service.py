@@ -108,6 +108,8 @@ class ImportTests(unittest.TestCase):
             "1-Русский язык Рынковенко 206": [], "1-4": [], "-": [], "13-": [],
         }.items():
             self.assertEqual(dash_pairs(line), expected, line)
+            if expected:
+                self.assertTrue(candidate({"text": f"БО-254\n{line}"}), line)
 
         earlier = {"id": "cancel", "publicationDate": "2026-12-10", "displayTime": "19:00",
                    "text": "БО-254\n2,4-\n5-6-"}

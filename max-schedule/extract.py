@@ -15,7 +15,7 @@ fitz.set_messages(stream=sys.stderr)
 
 GROUP = r"[А-ЯЁA-Z]{2,6}\s*[-–—]\s*\d{2,5}(?:\s*/\s*\d+)?"
 GROUP_LINE = re.compile(rf"(?im)^\s*{GROUP}[ \t]*$")
-PAIR_LINE = re.compile(r"(?m)^[ \t]*(?:пара[ \t]+)?\d{1,2}(?:[ \t]*[,–-][ \t]*\d{1,2})*(?=[ \t-]|$)", re.I)
+PAIR_LINE = re.compile(r"(?m)^[ \t]*(?:пара[ \t]+)?\d{1,2}(?:[ \t]*[,–—-][ \t]*\d{1,2})*(?=[ \t–—-]|$)", re.I)
 NOTICE = re.compile(r"(?i)\b(?:распоряжение|замен[аы]|изменения)\s+(?:в\s+группах|в\s+расписании|на\s+\d|учебных)")
 DATE = r"\d{1,2}\.\d{1,2}(?:\.\d{4})?"
 PDF_NAME = re.compile(rf"(?i)(?<!\d)({DATE})(?!\d)")
