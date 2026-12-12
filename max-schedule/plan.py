@@ -54,9 +54,10 @@ def pdf_date(result, published):
     if result["header_date"]:
         observed.add(numeric_date(result["header_date"], published))
     filenames = {numeric_date(d, published) for d in result["pdf_names"]}
-    if len(observed) != 1 or len(observed | filenames) != 1:
-        raise ValueError("Дата заголовка PDF отсутствует или расходится с датой файла")
-    return observed.pop()
+    dates = observed | filenames
+    if len(dates) > 1:
+        raise ValueError("Дата заголовка PDF расходится с датой файла")
+    return next(iter(dates), None)
 
 
 def choose_date(record, change, evening_pdfs):
@@ -72,8 +73,8 @@ def choose_date(record, change, evening_pdfs):
             if not re.search(rf"(?<![\d.]){re.escape(value)}(?![\d.])", source):
                 raise ValueError("Дата модели отсутствует в источнике")
         literal.add(numeric_date(value, day))
-    if result["is_pdf"]:
-        literal.add(pdf_date(result, day))
+    if result["is_pdf"] and (document_date := pdf_date(result, day)):
+        literal.add(document_date)
     if len(literal) > 1:
         raise ValueError("В источнике указаны разные даты")
     if literal:
@@ -182,7 +183,7 @@ def build_plan(conn, records):
             try:
                 stamp = datetime.fromisoformat(record["published"])
                 target = pdf_date(result, stamp.date())
-                if stamp.hour >= 15:
+                if target is not None and stamp.hour >= 15:
                     evening.append((stamp, target))
             except ValueError as exc:
                 reviews.append({**source, "reason": str(exc)})

@@ -2,6 +2,10 @@
 set -euo pipefail
 
 umask 077
+if [[ "${MAX_PAUSE_IMPORT:-0}" == 1 && "${MAX_CAPTURE_ONLY:-0}" != 1 ]]; then
+    echo "Фоновый импорт MAX приостановлен для пересчёта."
+    exec sleep infinity
+fi
 export MAX_WORK_DIR="${MAX_WORK_DIR:-/state}"
 mkdir -p "$MAX_WORK_DIR/browser"
 

@@ -198,6 +198,15 @@ def import_posts(db, export, pdf_dir=None, *, apply=False, live=False, parser=ca
         decisions = [row for row in decisions if in_range(row["date"])]
         reviews = [row for row in reviews if not row.get("date") or in_range(row["date"])]
         if apply:
+            visible_changed = any(
+                (existing[key][:4] if key in existing else None) !=
+                (proposed[key][:4] if key in proposed else None) for key in affected
+            )
+            if visible_changed:
+                conn.execute("""
+                    INSERT INTO meta(key,value) VALUES ('revision', lower(hex(randomblob(16))))
+                    ON CONFLICT(key) DO UPDATE SET value=excluded.value
+                """)
             for key, (digest, record) in records.items():
                 if initial.get(key) != (digest, record):
                     conn.execute(
