@@ -26,5 +26,5 @@ def update(code: str,body: GroupPatch):
 @router.delete('/{code}',status_code=204)
 def delete(code: str):
     with get_conn() as c:
-        if c.execute('SELECT 1 FROM lessons WHERE group_name=? UNION SELECT 1 FROM lesson_overrides WHERE group_name=?',(code,code)).fetchone(): raise HTTPException(409,'есть пары или замены: архивируйте группу')
+        if c.execute('SELECT 1 FROM lessons WHERE group_name=? UNION SELECT 1 FROM lesson_overrides WHERE group_name=? UNION SELECT 1 FROM max_schedule_overrides WHERE group_name=?',(code,code,code)).fetchone(): raise HTTPException(409,'есть пары или замены: архивируйте группу')
         if not c.execute('DELETE FROM groups WHERE code=?',(code,)).rowcount: raise HTTPException(404,'группа не найдена')

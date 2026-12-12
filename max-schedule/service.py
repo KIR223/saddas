@@ -4,9 +4,9 @@ import os
 import sqlite3
 import sys
 import tempfile
-from collections import Counter
+from collections import Counter, defaultdict
 from contextlib import closing
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 from extract import candidate, extract, fingerprint, read_attachments
@@ -47,7 +47,6 @@ def prepare(export, pdf_dir, previous, live, parser=extract):
                 review.append({"quote": post["text"][:300], "reason": str(exc)})
             continue
         posts.append((stamp, order, post))
-    unnamed_counts = Counter(stamp for stamp, _, post in posts if post.get("id") is None)
     if live:
         latest = max((record["published"] for key, (_, record) in previous.items()
                       if key.startswith(scope + "|")), default=None)
@@ -55,26 +54,72 @@ def prepare(export, pdf_dir, previous, live, parser=extract):
             raise ValueError("В выгрузке MAX не удалось определить даты публикаций")
         if latest and min(stamp for stamp, _, _ in posts) > latest:
             raise ValueError("Окно MAX не пересекается с последней обработанной выгрузкой. Увеличьте MAX_POST_LIMIT.")
+
     records = dict(previous)
+    unnamed = defaultdict(list)
+    identities = []
     for stamp, order, post in posts:
         attachments = read_attachments(post, export.parent, pdf_dir)
         digest = fingerprint(post, attachments)
+        # Text and attachment names identify a post even when a download fails.
+        identity = fingerprint(post, [(m, None, None) for m, _, _ in attachments])
+        item = (stamp, order, post, attachments, digest, identity)
         if post.get("id") is not None:
-            key = f'{scope}|id:{post["id"]}'
-        elif unnamed_counts[stamp] == 1 and not any(
-            old.startswith(f"{scope}|time:{stamp}#") for old in previous
-        ):
-            key = f"{scope}|time:{stamp}"
-        elif live:
-            if candidate(post):
-                review.append({"published": stamp, "quote": post["text"], "reason": "В MAX нет ID для постов с одинаковым временем"})
-            continue
+            identities.append((f'{scope}|id:{post["id"]}', item))
         else:
-            key = f"{scope}|time:{stamp}#{digest}"
+            unnamed[stamp].append(item)
+
+    older_by_stamp = defaultdict(dict)
+    for key, value in previous.items():
+        if key.startswith(f"{scope}|time:"):
+            older_by_stamp[value[1]["published"]][key] = value
+
+    for stamp, items in unnamed.items():
+        prefix = f"{scope}|time:{stamp}"
+        old = older_by_stamp.get(stamp, {})
+        unmatched = set(old)
+        pending = []
+        seen = set()
+        for item in items:
+            _, _, post, attachments, digest, identity = item
+            if (identity, digest) in seen:
+                continue
+            seen.add((identity, digest))
+            matches = [key for key in unmatched if old[key][0] == digest]
+            if not matches:
+                matches = [key for key in unmatched if old[key][1].get("identity") == identity]
+            if not matches and any(path is None for _, path, _ in attachments):
+                names = [m.get("name") or m.get("type") for m, _, _ in attachments]
+                matches = [key for key in unmatched if old[key][1]["files"] == names
+                           and old[key][1]["text"] == post["text"]]
+            if len(matches) == 1:
+                key = matches[0]
+                unmatched.remove(key)
+                identities.append((key, item))
+            else:
+                pending.append(item)
+        if len(pending) == len(unmatched) == 1 and len(items) == len(old):
+            identities.append((unmatched.pop(), pending.pop()))
+        for item in pending:
+            if unmatched:
+                if candidate(item[2]):
+                    review.append({"published": stamp, "quote": item[2]["text"][:300],
+                                   "reason": "Нельзя однозначно определить редакцию поста без ID MAX"})
+                continue
+            key = prefix if not old and len(items) == 1 else f"{prefix}#{item[5]}"
+            if key in records or any(key == assigned for assigned, _ in identities):
+                key = f"{prefix}#{item[4]}"
+            identities.append((key, item))
+
+    ranks = Counter()
+    for key, (stamp, _, post, attachments, digest, identity) in sorted(identities, key=lambda x: x[1][1]):
+        order = ranks[stamp]
+        ranks[stamp] += 1
         old = records.get(key)
         if old is not None and old[0] == digest and old[1]["published"] == stamp:
+            records[key] = (digest, {**old[1], "identity": identity, "order": order})
             continue
-        if live and old and any(path is None for _, path, _ in attachments):
+        if old and any(path is None for _, path, _ in attachments):
             review.append({"id": key, "reason": "Вложение временно недоступно, используется последняя выгрузка"})
             continue
         selected = candidate(post)
@@ -82,7 +127,7 @@ def prepare(export, pdf_dir, previous, live, parser=extract):
             "header_date": None, "changes": [], "pdf_text": "", "is_pdf": False, "pdf_names": [], "problems": [],
         }
         records[key] = (digest, {
-            "result": result, "published": stamp, "order": old[1]["order"] if old else order,
+            "result": result, "published": stamp, "order": order, "identity": identity,
             "text": post["text"] if selected else "",
             "files": [media.get("name") or media.get("type") for media, _, _ in attachments],
             "visual": any(media.get("type") == "photo" for media, _, _ in attachments),
@@ -120,7 +165,12 @@ def cached_parser(post, attachments):
     return result
 
 
-def import_posts(db, export, pdf_dir=None, *, apply=False, live=False, parser=cached_parser):
+def import_posts(db, export, pdf_dir=None, *, apply=False, live=False, parser=cached_parser, from_date=None, to_date=None):
+    if from_date and to_date and from_date > to_date:
+        raise ValueError("Начало периода позже его окончания")
+    def in_range(day):
+        return (not from_date or day >= from_date) and (not to_date or day <= to_date)
+
     with closing(open_database(db, False)) as conn:
         initial = load_state(conn)
     records, unread = prepare(export, pdf_dir, initial, live, parser)
@@ -143,7 +193,10 @@ def import_posts(db, export, pdf_dir=None, *, apply=False, live=False, parser=ca
                   dumps(row["sources"]))
             for key, row in overrides.items()
         }
-        affected = {key for key in existing.keys() | proposed.keys() if existing.get(key) != proposed.get(key)}
+        affected = {key for key in existing.keys() | proposed.keys()
+                    if in_range(key[0]) and existing.get(key) != proposed.get(key)}
+        decisions = [row for row in decisions if in_range(row["date"])]
+        reviews = [row for row in reviews if not row.get("date") or in_range(row["date"])]
         if apply:
             for key, (digest, record) in records.items():
                 if initial.get(key) != (digest, record):
@@ -185,11 +238,15 @@ def main():
     args.add_argument("--db", type=Path, default=os.getenv("DATABASE_PATH", BACKEND / "data/schedule.db"))
     args.add_argument("--apply", action="store_true")
     args.add_argument("--live", action="store_true")
+    args.add_argument("--from-date", type=lambda value: date.fromisoformat(value).isoformat(),
+                      default=os.getenv("MAX_REPLAY_FROM"))
+    args.add_argument("--to-date", type=lambda value: date.fromisoformat(value).isoformat())
     args.add_argument("--report", type=Path, help="Сохранить полный JSON-отчёт")
     args.add_argument("--summary", action="store_true", help="Краткая сводка для фоновой службы")
     options = args.parse_args()
     try:
-        result = import_posts(options.db, options.export, options.pdf_dir, apply=options.apply, live=options.live)
+        result = import_posts(options.db, options.export, options.pdf_dir, apply=options.apply, live=options.live,
+                              from_date=options.from_date, to_date=options.to_date)
         if options.report:
             write_json(options.report, result)
         if options.summary:

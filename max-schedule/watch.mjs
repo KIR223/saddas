@@ -22,6 +22,7 @@ if (!Number.isInteger(limit) || limit < 1 || !Number.isFinite(interval) || inter
 const apply = process.argv.includes('--apply');
 const automatic = process.argv.includes('--resume');
 const server = process.argv.includes('--server');
+const captureOnly = process.env.MAX_CAPTURE_ONLY === '1';
 const consolePort = Number(process.env.MAX_CONSOLE_PORT || 6080);
 const forceConsole = process.env.MAX_OPEN_CONSOLE === '1';
 if (!Number.isInteger(consolePort) || consolePort < 1 || consolePort > 65535) {
@@ -252,6 +253,7 @@ async function saveAttachments(tab, post, directory, index) {
 async function snapshot(tab, directory) {
   await scroll(tab, true);
   await delay(800);
+  const startedAt = new Date().toISOString();
   const seen = new Map();
   let idle = 0;
   while (seen.size < limit && idle < 4) {
@@ -279,7 +281,7 @@ async function snapshot(tab, directory) {
   if (!seen.size) throw new Error('В текущей вкладке MAX не найдено ни одного поста');
   const file = join(directory, 'posts.json');
   await writeFile(file, JSON.stringify({
-    channel, exportedAt: new Date().toISOString(), order: 'newest-first', posts: [...seen.values()],
+    channel, exportedAt: startedAt, order: 'newest-first', posts: [...seen.values()],
   }), { mode: 0o600 });
   return file;
 }
@@ -327,6 +329,10 @@ try {
       }
       const current = await screen(tab);
       if (current === 'login') {
+        if (captureOnly) {
+          lastScreen = 'login';
+          throw new Error('Выгрузка требует активной сессии MAX');
+        }
         if (lastScreen !== 'login') console.log('MAX показывает экран входа. Ожидаю вход в браузере.');
         lastScreen = current;
         if (++loginObservations >= 2) showConsole();
@@ -335,7 +341,7 @@ try {
       } else if (current === 'channel') {
         loginObservations = 0;
         lastScreen = current;
-        batch = await mkdtemp(join(work, 'snapshot-'));
+        batch = await mkdtemp(join(work, captureOnly ? 'capture-' : 'snapshot-'));
         const file = await snapshot(tab, batch);
         const channelUrl = webUrl(tab.url());
         if (!channelUrl) throw new Error('Вкладка покинула веб-версию MAX');
@@ -344,10 +350,15 @@ try {
           console.log('Чтение канала MAX доступно, профиль сохранён.');
         }
         await hideConsole();
+        if (captureOnly) {
+          console.log(`Выгрузка MAX сохранена в ${file}`);
+          batch = undefined;
+          break;
+        }
         // Browser errors and import errors have separate recovery policies.
         failures = 0;
         try {
-          await runImport(file);
+          if (process.env.MAX_PAUSE_IMPORT !== '1') await runImport(file);
         } catch (error) {
           console.error(`Импорт MAX приостановлен: ${error.message}`);
         }
@@ -368,6 +379,7 @@ try {
         sleepSeconds = Math.min(interval, 30);
       }
     } catch (error) {
+      if (captureOnly && lastScreen === 'login') throw error;
       loginObservations = 0;
       console.error(`Чтение MAX приостановлено: ${error.message}`);
       if (lastScreen !== 'login' && ++failures >= 3 && !stopped && !disconnected) {

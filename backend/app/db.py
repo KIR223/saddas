@@ -241,7 +241,12 @@ def resolve_day(group_name: str, day: str, week: str, on_date: str) -> tuple[lis
         ).fetchall()
     by_pair = {row["pair"]: row for row in overrides}
     template_counts = Counter(row["pair"] for row in template)
-    max_by_pair = {row["pair"]: row for row in max_overrides if template_counts[row["pair"]] == 1}
+    max_by_pair = {
+        row["pair"]: row for row in max_overrides
+        if template_counts[row["pair"]] == 1 or (
+            not template_counts[row["pair"]] and (row["subject"] or row["cancelled"])
+        )
+    }
 
     def resolved_override(change):
         value = _pair_dict(change)
@@ -279,6 +284,11 @@ def resolve_day(group_name: str, day: str, week: str, on_date: str) -> tuple[lis
         if pair in max_by_pair or pair in applied or change["cancelled"]:
             continue
         pairs.append(resolved_override(change))
+    for pair, change in max_by_pair.items():
+        if not template_counts[pair] and not change["cancelled"]:
+            pairs.append(resolved_override({
+                **dict(change), "teacher": change["teacher"] or "", "room": change["room"] or "",
+            }))
     pairs.sort(key=lambda item: item["pair"])
     return pairs, bool(overrides or max_by_pair)
 

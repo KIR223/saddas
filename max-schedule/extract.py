@@ -100,6 +100,61 @@ def read_attachments(post, root, pdf_dir):
     return result
 
 
+PAIR_PREFIX = re.compile(r"(?i)^(?:пара\s+)?(\d{1,2}(?:\s*[,–—-]\s*\d{1,2})*)(?!\d)")
+
+
+def pair_numbers(numbering):
+    result = []
+    for token in numbering.replace("–", "-").replace("—", "-").split(","):
+        bounds = [int(value) for value in token.split("-")]
+        if len(bounds) > 2 or not 1 <= bounds[0] <= bounds[-1] <= 12:
+            return []
+        result.extend(range(bounds[0], bounds[-1] + 1))
+    return list(dict.fromkeys(result))
+
+
+def table_changes(pdf_text):
+    """Use only the original five-column layout, preserving row boundaries."""
+    tables = [table for line in pdf_text.splitlines() if line.startswith("Таблицы: ")
+              for table in json.loads(line.removeprefix("Таблицы: "))]
+    if not tables or len(tables[0]) < 2:
+        return None
+    headings = " ".join(cell or "" for row in tables[0][:2] for cell in row).casefold()
+    if not all(word in headings for word in ("группа", "пара", "замена", "дисциплина", "преподаватель", "ауд")):
+        return None
+
+    changes, group = [], None
+    for table in tables:
+        for index, row in enumerate(table):
+            if len(row) != 5:
+                return None
+            name, number, *values = [" ".join((cell or "").split()) for cell in row]
+            if (index < 2 and (name.casefold() == "группа" or values[0].casefold() == "дисциплина")):
+                continue
+            if name:
+                if not re.fullmatch(GROUP, name, re.I):
+                    return None
+                group = name
+            if not number and not any(values):
+                continue
+            # Empty replacement cells give no evidence of an instruction.
+            if not any(values):
+                continue
+            numbered = re.fullmatch(PAIR_PREFIX, number)
+            numbers = pair_numbers(numbered[1]) if numbered else []
+            quote = " ".join(v for v in [number, *values] if v)
+            fields = dict(zip(FIELDS, (value or None for value in values)))
+            changed = [field for field, value in fields.items() if value is not None]
+            changes.append({
+                "date": None, "group": group, "subgroup": None, "pairs": numbers,
+                "action": "update" if numbers and group and not re.search(
+                    r"(?i)перенос|отмен|не\s+(?:будет|состоится)", quote) else "unknown",
+                **fields, "changed": changed, "quote": quote,
+                "review": not bool(numbers and group),
+            })
+    return changes
+
+
 def read_pdf(path):
     pages, images = [], []
     with fitz.open(path) as document:
@@ -169,10 +224,13 @@ def extract(post, attachments, model=make_request):
         else:
             problems.append(f"Формат требует проверки: {name}")
     answer = {"header_date": None, "changes": []}
-    if not problems:
+    structured = table_changes(pdf_text) if is_pdf and len(attachments) == 1 and not images else None
+    if not problems and structured is not None:
+        answer["changes"] = structured
+    elif not problems:
         content = [{"type": "text", "text": f"Текст поста:\n{text}\n\nСодержимое PDF:\n{pdf_text}"}, *images]
         answer = model(content)
         validate(answer, SCHEMA)
         if not answer["changes"]:
             problems.append("В кандидате не удалось выделить ни одной правки")
-    return {**answer, "is_pdf": is_pdf, "pdf_names": pdf_names, "pdf_text": pdf_text, "problems": problems}
+    return {**answer, "structured_pdf": structured is not None, "is_pdf": is_pdf, "pdf_names": pdf_names, "pdf_text": pdf_text, "problems": problems}

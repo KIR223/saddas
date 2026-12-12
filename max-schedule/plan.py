@@ -3,12 +3,11 @@ from collections import Counter
 from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
-from extract import DASH, GROUP, HEADER
+from extract import FIELDS, GROUP, HEADER, PAIR_PREFIX, pair_numbers, table_changes
 
 MOSCOW = ZoneInfo("Europe/Moscow")
 MONTHS = "января февраля марта апреля мая июня июля августа сентября октября ноября декабря".split()
 PDF_HEADING = re.compile(r"(?i)\bна\s+(\d{1,2})\s+(" + "|".join(MONTHS) + r")\s+(\d{4})")
-PAIR_QUOTE = re.compile(r"(?i)^(?:пара\s+)?(\d{1,2}(?:\s*,\s*\d{1,2})*)(?!\d)")
 PDF_NUMERIC = re.compile(r"(?i)\bна\s+(\d{1,2}\.\d{1,2}(?:\.\d{4})?)\b")
 RUS_DATE = re.compile(r"(?i)^(\d{1,2})\s+(" + "|".join(MONTHS) + r")(?:\s+(\d{4}))?$")
 DAYS = ("Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота", "Воскресенье")
@@ -114,24 +113,38 @@ def check_change(record, change):
         raise ValueError("Действие требует проверки")
     if not re.fullmatch(GROUP, change["group"] or "", re.I):
         raise ValueError("Некорректный код группы")
-    quoted_pairs = PAIR_QUOTE.match(change["quote"].strip())
-    if not quoted_pairs or {int(n) for n in quoted_pairs[1].split(",")} != set(change["pairs"]):
+    quoted_pairs = PAIR_PREFIX.match(change["quote"].strip())
+    if not quoted_pairs or set(pair_numbers(quoted_pairs[1])) != set(change["pairs"]):
         raise ValueError("Номера пар не подтверждены фрагментом")
-    if DASH.fullmatch(change["quote"]):
+    if not quoted_pairs.string[quoted_pairs.end():].strip(" -–—"):
         raise ValueError("Неясный смысл записи с тире")
-    if not record["result"]["is_pdf"] and not record["visual"]:
+    result = record["result"]
+    if result["is_pdf"] and "structured_pdf" not in result:
+        raise ValueError("Для PDF не подтверждена связь полей с одной строкой")
+    if not result["is_pdf"] and not record["visual"]:
         block = None
-        quote = norm(change["quote"])
+        quote = norm(quoted_pairs.string[quoted_pairs.end():].strip(" -–—"))
+        wanted = {norm(change["group"])}
+        if change["subgroup"] and "/" not in change["group"]:
+            wanted = {norm(f'{change["group"]}/{change["subgroup"].lstrip("/")}')}
         for line in record["text"].splitlines():
             if re.fullmatch(GROUP, line.strip(), re.I):
                 block = norm(line)
-            if block in (norm(change["group"]), norm(f'{change["group"]}/{change["subgroup"]}')) and norm(line).startswith(quote):
-                if DASH.fullmatch(line):
-                    raise ValueError("Неясный смысл записи с тире")
-                break
+                continue
+            raw = PAIR_PREFIX.match(line.strip())
+            if block in wanted and raw and set(pair_numbers(raw[1])) == set(change["pairs"]):
+                details = raw.string[raw.end():].strip(" -–—")
+                # Match the entire pair numbering and the description within
+                # the right group. Ignore spacing and the optional hyphen.
+                if quote in norm(details):
+                    change["quote"] = line.strip()
+                    break
         else:
             raise ValueError("Фрагмент не найден в блоке указанной группы")
     changed = change["changed"]
+    if change["action"] == "update" and not changed and not result["is_pdf"] and not record["visual"]:
+        changed = [field for field in FIELDS if change[field] and norm(change[field]) in norm(change["quote"])]
+        change["changed"] = changed
     if change["action"] == "cancel":
         if changed or not re.search(r"(?i)отмен|не\s+(?:будет|состоится)", change["quote"]):
             raise ValueError("Отмена пары не подтверждена явно")
@@ -149,11 +162,17 @@ def check_change(record, change):
 
 def build_plan(conn, records):
     groups = {}
-    for (group,) in conn.execute("SELECT DISTINCT group_name FROM lessons"):
+    for (group,) in conn.execute("SELECT code FROM groups WHERE active=1"):
         groups.setdefault(norm(group), []).append(group)
     reviews, evening, ordered, decisions = [], [], [], []
     for source_id, record in records.items():
         result = record["result"]
+        if result["is_pdf"] and len(record["files"]) == 1 and "structured_pdf" not in result:
+            changes = table_changes(result["pdf_text"])
+            if changes is not None:
+                result = {**result, "structured_pdf": True, "changes": changes,
+                          "header_date": None, "problems": []}
+                record = {**record, "result": result}
         source = {"id": source_id, "published": record["published"]}
         for problem in result["problems"]:
             reviews.append({**source, "reason": problem})
@@ -173,12 +192,22 @@ def build_plan(conn, records):
         not item[1]["result"]["is_pdf"], item[0]["published"], item[1]["order"], item[0]["id"]))
     overrides = {}
     for source, record in ordered:
-        for change in record["result"]["changes"]:
+        structured = record["result"].get("structured_pdf")
+        pdf_slots = {}
+        if structured:
+            for change in record["result"]["changes"]:
+                if change["action"] == "update":
+                    for pair in change["pairs"]:
+                        pdf_slots.setdefault((norm(change["group"]), pair), set()).add(
+                            tuple(change[field] for field in FIELDS))
+        for raw_change in record["result"]["changes"]:
+            change = dict(raw_change)
             evidence = {**source, "quote": change["quote"], "files": record["files"]}
             try:
                 target, reason = choose_date(record, change, evening)
                 evidence.update(date=target.isoformat(), date_reason=reason)
                 check_change(record, change)
+                evidence["quote"] = change["quote"]
                 group = resolve_group(change, groups)
             except ValueError as exc:
                 reviews.append({**evidence, "group": change["group"], "pairs": change["pairs"], "reason": str(exc)})
@@ -189,8 +218,15 @@ def build_plan(conn, records):
                 (group, DAYS[target.weekday()], week)))
             for pair in change["pairs"]:
                 key = (target.isoformat(), group, pair)
-                if counts[pair] != 1:
-                    reviews.append({**evidence, "group": group, "pair": pair, "reason": "Целевая пара отсутствует или неоднозначна"})
+                if structured and len(pdf_slots.get((norm(change["group"]), pair), ())) > 1:
+                    reviews.append({**evidence, "group": group, "pair": pair, "reason": "В PDF есть две разные строки для пары"})
+                    continue
+                existing = overrides.get(key)
+                has_subject = ("subject" in change["changed"] and change["subject"]) or (
+                    existing and existing["values"].get("subject"))
+                if counts[pair] > 1 or (not counts[pair] and not has_subject and not existing):
+                    reviews.append({**evidence, "group": group, "pair": pair,
+                                    "reason": "Неоднозначная пара или свободный слот без предмета"})
                     continue
                 row = overrides.setdefault(key, {"cancelled": False, "values": {}, "sources": {}})
                 if change["action"] == "cancel":

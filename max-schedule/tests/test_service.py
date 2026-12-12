@@ -52,6 +52,7 @@ class ImportTests(unittest.TestCase):
             conn.executemany("INSERT INTO lessons (group_name, day, pair, week, subject, teacher, room)"
                              " VALUES (?, 'Пятница', 2, 'red', 'Литература', 'Преподаватель', '111')",
                              [(group,) for group in ("БО-254", "ЮР-2413/1", "ЮР-2413/2")])
+            conn.execute("INSERT INTO groups(code) SELECT DISTINCT group_name FROM lessons")
         self.dump = self.directory / "posts.json"
 
     def run_import(self, posts, responses, apply=False):
@@ -98,10 +99,48 @@ class ImportTests(unittest.TestCase):
         self.assertEqual(len(report["review"]), 2)
         self.assertFalse(candidate({"text": "1 место — студент группы БО-254", "media": [{"type": "photo"}]}))
 
+    def test_equal_times_added_slots_and_date_scope(self):
+        def post(body, stamp="16:00", day="2026-12-10"):
+            return {"publicationDate": day, "displayTime": stamp, "text": body}
+
+        posts = [post("БО-254\n3 История Дроздов 7"), post("БО-254\n4 Физика Антонов 8")]
+        responses = {
+            posts[0]["text"]: change("БО-254", [3], "3 История Дроздов 7",
+                                     subject="История", teacher="Дроздов", room="7"),
+            posts[1]["text"]: change("БО-254", [4], "4 Физика Антонов 8",
+                                     subject="Физика", teacher="Антонов", room="8"),
+        }
+        def parser(post, attachments):
+            return extract(post, attachments, model=lambda _: {
+                "header_date": None, "changes": [{**responses[post["text"]], "changed": []}],
+            })
+        self.dump.write_text(json.dumps({"exportedAt": "2026-12-11T12:00:00Z", "posts": posts}))
+        with sqlite3.connect(self.db) as conn:
+            conn.execute("INSERT INTO max_schedule_overrides VALUES ('2026-12-01', 'БО-254', 1, 0, 'Старая', NULL, NULL, '{}')")
+        result = import_posts(self.db, self.dump, apply=True, live=True, parser=parser,
+                              from_date="2026-12-10", to_date="2026-12-12")
+        self.assertEqual(len(result["pairs_changed"]), 2)
+        self.assertEqual({row["date"] for row in result["pairs_changed"]}, {"2026-12-11"})
+        retry = import_posts(self.db, self.dump, apply=True, live=True, parser=parser,
+                             from_date="2026-12-10", to_date="2026-12-12")
+        self.assertEqual(retry["pairs_changed"], [])
+        with sqlite3.connect(self.db) as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM max_schedule_posts").fetchone()[0], 2)
+            self.assertEqual(conn.execute("SELECT subject FROM max_schedule_overrides WHERE on_date='2026-12-01'").fetchone()[0],
+                             "Старая")
+        with patch.dict(os.environ, {"DATABASE_PATH": str(self.db)}):
+            pairs, _ = resolve_day("БО-254", "Пятница", "red", "2026-12-11")
+        actual = {row["pair"]: row for row in pairs}
+        self.assertEqual(actual[3]["subject"], "История")
+        self.assertTrue(actual[3]["replaced"])
+        self.assertEqual(actual[4]["subject"], "Физика")
+
     @unittest.skipUnless(os.getenv("MAX_SAMPLE_EXPORT"), "Требуется исходная выгрузка MAX")
     def test_supplied_export_and_four_pdfs(self):
         export = Path(os.environ["MAX_SAMPLE_EXPORT"])
         shutil.copyfile(Path(os.getenv("MAX_SAMPLE_DATABASE", BACKEND / "data/schedule.db")), self.db)
+        with sqlite3.connect(self.db) as conn:
+            apply_migrations(conn)
         raw = json.loads(export.read_text())
         self.assertEqual(len(raw["posts"]), 50)
         self.assertFalse(candidate(raw["posts"][0]))

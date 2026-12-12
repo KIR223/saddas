@@ -51,6 +51,11 @@ node /app/max-schedule/watch.mjs --server "${write_mode[@]}" &
 watcher=$!
 
 # A crash of the browser runner, display or window manager restarts the stack.
-wait -n "$watcher" "${children[@]}" || true
+ended=
+status=0
+wait -n -p ended "$watcher" "${children[@]}" || status=$?
+if [[ "${MAX_CAPTURE_ONLY:-0}" == 1 && "${ended:-}" == "$watcher" ]]; then
+    exit "$status"
+fi
 echo "Процесс MAX завершился. Docker перезапустит контейнер." >&2
 exit 1
