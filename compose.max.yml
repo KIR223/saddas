@@ -1,0 +1,47 @@
+services:
+  backend:
+    user: "1000:1000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/api/groups', timeout=3).close()"]
+      interval: 10s
+      timeout: 5s
+      start_period: 20s
+      retries: 5
+
+  max-schedule:
+    build:
+      context: .
+      dockerfile: max-schedule/Dockerfile
+    hostname: melmk-max
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 45s
+    shm_size: 256m
+    tmpfs:
+      - /tmp:mode=1777
+    depends_on:
+      backend:
+        condition: service_healthy
+    env_file: ./max-schedule/.env
+    environment:
+      DATABASE_PATH: /data/schedule.db
+      MAX_WORK_DIR: /state
+      MAX_CONSOLE_PORT: "${MAX_CONSOLE_PORT:-6080}"
+    volumes:
+      - max-profile:/state
+      - ./backend/data:/data
+    ports:
+      - "127.0.0.1:${MAX_CONSOLE_PORT:-6080}:6080"
+    networks:
+      - max-egress
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  max-profile:
+
+networks:
+  max-egress:

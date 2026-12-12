@@ -1,0 +1,15 @@
+**
+!backend/
+!backend/app/
+!backend/app/migrations/
+!backend/app/migrations/**
+!max-schedule/
+!max-schedule/Dockerfile
+!max-schedule/package.json
+!max-schedule/package-lock.json
+!max-schedule/requirements.txt
+!max-schedule/*.py
+!max-schedule/*.mjs
+!max-schedule/docker-entrypoint.sh
+**/__pycache__/
+!max-schedule/docker-console.sh

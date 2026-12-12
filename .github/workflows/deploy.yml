@@ -24,4 +24,8 @@ jobs:
             git fetch origin main
             git checkout -B main
             git reset --hard origin/main
-            docker compose up -d --build
+            if [ -f compose.max.yml ] && [ -f max-schedule/.env ]; then
+              docker compose -f docker-compose.yml -f compose.max.yml up -d --build
+            else
+              docker compose up -d --build
+            fi

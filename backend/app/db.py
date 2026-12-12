@@ -1,5 +1,6 @@
 import os
 import sqlite3
+from collections import Counter
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -211,6 +212,7 @@ def delete_short_bells(on_date: str) -> None:
 
 def resolve_day(group_name: str, day: str, week: str, on_date: str) -> tuple[list[dict], bool]:
     with get_conn() as conn:
+        conn.execute("BEGIN")
         template = conn.execute(
             """
             SELECT pair, subject, teacher, room
@@ -229,7 +231,17 @@ def resolve_day(group_name: str, day: str, week: str, on_date: str) -> tuple[lis
             """,
             (group_name, on_date),
         ).fetchall()
+        max_overrides = conn.execute(
+            """
+            SELECT pair, cancelled, subject, teacher, room
+            FROM max_schedule_overrides
+            WHERE group_name = ? AND on_date = ?
+            """,
+            (group_name, on_date),
+        ).fetchall()
     by_pair = {row["pair"]: row for row in overrides}
+    template_counts = Counter(row["pair"] for row in template)
+    max_by_pair = {row["pair"]: row for row in max_overrides if template_counts[row["pair"]] == 1}
 
     def resolved_override(change):
         value = _pair_dict(change)
@@ -251,13 +263,24 @@ def resolve_day(group_name: str, day: str, week: str, on_date: str) -> tuple[lis
                 continue
             pairs.append(resolved_override(change))
             continue
+        change = max_by_pair.get(pair)
+        if change is not None:
+            if change["cancelled"]:
+                continue
+            row = {
+                **dict(row),
+                **{field: change[field] for field in ("subject", "teacher", "room")
+                   if change[field] is not None},
+            }
+            pairs.append(resolved_override(row))
+            continue
         pairs.append({**_pair_dict(row), "replaced": False, "original": None})
     for pair, change in by_pair.items():
         if pair in applied or change["cancelled"]:
             continue
         pairs.append(resolved_override(change))
     pairs.sort(key=lambda item: item["pair"])
-    return pairs, bool(overrides)
+    return pairs, bool(overrides or max_by_pair)
 
 
 def template_pairs(group_name: str, day: str, week: str) -> list[int]:

@@ -1,0 +1,7 @@
+{
+  "name": "melmk-max-schedule",
+  "private": true,
+  "type": "module",
+  "scripts": {"watch": "node watch.mjs"},
+  "dependencies": {"playwright": "^1.57.0"}
+}
