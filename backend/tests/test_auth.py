@@ -52,9 +52,11 @@ class AuthTest(unittest.TestCase):
         from app.db import upsert_pair_override
         with get_conn() as c:
             c.execute("INSERT INTO teachers VALUES('Иванов И.И.')")
+            c.execute("INSERT INTO teachers VALUES('Леонов А.С.')")
             c.execute("INSERT INTO lessons(group_name,day,pair,week,subject,teacher,room) VALUES('ТМ-1','Понедельник',1,'green','Физика','Иванов И.И.','1')")
         with get_conn() as c: c.execute("INSERT OR IGNORE INTO groups(code) VALUES('ТМ-1')")
         create_user('teacher','teacher-pass-123',teacher_name='Иванов И.И.')
+        create_user('leonov','teacher-pass-123',teacher_name='Леонов А.С.')
         self.client.post('/api/auth/login',json={'login':'teacher','password':'teacher-pass-123'})
         upsert_pair_override('ТМ-1','2026-11-02',2,False,'Математика','Иванов И.И.','2')
         r=self.client.get('/api/teacher/schedule?date=2026-11-02')
@@ -63,6 +65,17 @@ class AuthTest(unittest.TestCase):
         upsert_pair_override('ТМ-1','2026-11-02',2,False,'Математика','Петров П.П.','2')
         self.assertNotIn(2,[p['pair'] for p in self.client.get('/api/teacher/schedule?date=2026-11-02').json()['days'][0]['pairs']])
         self.assertEqual(self.client.put('/api/admin/bells',json={'pairs':[]}).status_code,403)
+        self.client.post('/api/auth/logout')
+        # MAX often stores only the surname; the bound teacher account still owns the pair.
+        with get_conn() as c:
+            c.execute(
+                "INSERT INTO max_schedule_overrides(on_date,group_name,pair,cancelled,subject,teacher,room,sources) "
+                "VALUES('2026-11-02','ТМ-1',3,0,'ОАиПр','Леонов','403','{}')"
+            )
+        self.client.post('/api/auth/login',json={'login':'leonov','password':'teacher-pass-123'})
+        pairs=self.client.get('/api/teacher/schedule?date=2026-11-02').json()['days'][0]['pairs']
+        self.assertIn(3,[p['pair'] for p in pairs])
+        self.assertEqual(next(p for p in pairs if p['pair']==3)['teacher'],'Леонов')
     def test_foreign_origin_rejected_and_production_defaults_fail(self):
         r=self.client.post('/api/auth/login',headers={'Origin':'https://evil.example'},json={'login':'owner','password':'test-password-123'})
         self.assertEqual(r.status_code,403)
@@ -113,6 +126,31 @@ class AuthTest(unittest.TestCase):
         body.update(pair=2,date_from='2026-01-01',date_to='2027-01-01')
         self.assertEqual(self.client.post('/api/admin/overrides/bulk',json=body).status_code,400)
         self.assertEqual(len(self.client.get('/api/admin/overrides?group=ТМ-999').json()['overrides']),16)
+
+    def test_admin_lists_max_overrides_and_revision_moves(self):
+        self.client.post('/api/auth/login',json={'login':'owner','password':'test-password-123'})
+        self.client.post('/api/admin/groups',json={'code':'ТМ-999'})
+        before=self.client.get('/api/info').json()['revision']
+        with get_conn() as c:
+            c.execute(
+                "INSERT INTO max_schedule_overrides(on_date,group_name,pair,cancelled,subject,teacher,room,sources) "
+                "VALUES('2026-12-15','ТМ-999',2,0,'ОАиПр','Леонов','403','{}')"
+            )
+        after=self.client.get('/api/info').json()['revision']
+        self.assertTrue(after)
+        self.assertNotEqual(before, after)
+        rows=self.client.get('/api/admin/overrides?group=ТМ-999').json()['overrides']
+        self.assertEqual(len(rows),1)
+        self.assertEqual(rows[0]['source'],'max')
+        self.assertEqual(rows[0]['teacher'],'Леонов')
+        info=self.client.get('/api/admin/import-info').json()
+        self.assertEqual(info['max_overrides_total'],1)
+        self.assertEqual(info['overrides_total'],1)
+        remove=self.client.post('/api/admin/overrides/bulk',json={
+            'group':'ТМ-999','pair':2,'date_from':'2026-12-15','date_to':'2026-12-15','operation':'remove',
+        })
+        self.assertEqual(remove.status_code,200,remove.text)
+        self.assertEqual(self.client.get('/api/admin/overrides?group=ТМ-999').json()['overrides'],[])
     def test_manual_teacher_survives_import_and_rename_updates_account(self):
         from app.db import replace_schedule
         self.client.post('/api/auth/login',json={'login':'owner','password':'test-password-123'})

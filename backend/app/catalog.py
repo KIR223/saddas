@@ -63,3 +63,38 @@ def canonicalize_room(value: str) -> str:
         if name:
             parts.append(name)
     return ", ".join(parts)
+
+
+def _initials(value: str) -> str:
+    return "".join(char for char in value.upper() if char.isalpha())
+
+
+def teacher_matches(account_name: str, lesson_teacher: str) -> bool:
+    """Match a bound teacher account to a lesson teacher string.
+
+    MAX often writes only the surname («Леонов»), while accounts keep initials
+    («Леонов А.С.»). Surname-only values and compatible initials must still match.
+    """
+    account = canonicalize_teacher(account_name)
+    if not account:
+        return False
+    names = split_teachers(lesson_teacher)
+    if not names:
+        fallback = canonicalize_teacher(lesson_teacher)
+        names = [fallback] if fallback else []
+    account_surname, _, account_rest = account.partition(" ")
+    account_key = account.casefold()
+    account_surname_key = account_surname.casefold()
+    account_initials = _initials(account_rest)
+    for name in names:
+        if name.casefold() == account_key:
+            return True
+        surname, _, rest = name.partition(" ")
+        if surname.casefold() != account_surname_key:
+            continue
+        if not rest or not account_rest:
+            return True
+        lesson_initials = _initials(rest)
+        if account_initials.startswith(lesson_initials) or lesson_initials.startswith(account_initials):
+            return True
+    return False
