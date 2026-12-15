@@ -182,4 +182,14 @@ def import_info():
     with get_conn() as c:
         total=c.execute('SELECT count(*) FROM lesson_overrides').fetchone()[0]
         future=c.execute('SELECT count(*) FROM lesson_overrides WHERE on_date>=?',(moscow_today().isoformat(),)).fetchone()[0]
-    return {'overrides_total':total,'overrides_future':future}
+        max_total=0
+        max_future=0
+        if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='max_schedule_overrides'").fetchone():
+            max_total=c.execute('SELECT count(*) FROM max_schedule_overrides').fetchone()[0]
+            max_future=c.execute('SELECT count(*) FROM max_schedule_overrides WHERE on_date>=?',(moscow_today().isoformat(),)).fetchone()[0]
+    return {
+        'overrides_total': total + max_total,
+        'overrides_future': future + max_future,
+        'manual_overrides_total': total,
+        'max_overrides_total': max_total,
+    }

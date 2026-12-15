@@ -4,6 +4,7 @@ from app.catalog import (
     canonicalize_lesson_teacher,
     canonicalize_room,
     room_names,
+    teacher_matches,
     teacher_names,
 )
 
@@ -45,6 +46,14 @@ class CatalogTest(unittest.TestCase):
         )
         self.assertEqual(canonicalize_room("502\n204"), "502, 204")
         self.assertEqual(canonicalize_room(" 307 "), "307")
+
+    def test_teacher_matches_max_surname_only_values(self):
+        self.assertTrue(teacher_matches("Леонов А.С.", "Леонов"))
+        self.assertTrue(teacher_matches("Леонов А.С.", "Леонов А."))
+        self.assertTrue(teacher_matches("Леонов А.С.", "Леонов А.С."))
+        self.assertFalse(teacher_matches("Леонов А.С.", "Леонов Б.В."))
+        self.assertFalse(teacher_matches("Иванов И.И.", "Леонов"))
+        self.assertTrue(teacher_matches("Проценко Н.В.", "Проценко Н.В Леонов А.С"))
 
 
 if __name__ == "__main__":
