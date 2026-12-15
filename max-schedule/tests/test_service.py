@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from extract import candidate, dash_pairs, extract
+from extract import candidate, cancel_all_line, dash_instruction, dash_pairs, extract, text_dash_only
 from service import BACKEND, import_posts
 from app.db import resolve_day
 from app.migrations import apply_migrations
@@ -110,6 +110,12 @@ class ImportTests(unittest.TestCase):
             self.assertEqual(dash_pairs(line), expected, line)
             if expected:
                 self.assertTrue(candidate({"text": f"БО-254\n{line}"}), line)
+        self.assertTrue(cancel_all_line("-"))
+        self.assertEqual(dash_instruction("-"), "all")
+        self.assertTrue(text_dash_only("БО-254\n-"))
+        self.assertTrue(text_dash_only("КС-258 -"))
+        self.assertTrue(candidate({"text": "БО-254\n-", "media": []}))
+        self.assertTrue(candidate({"text": "КС-258 —", "media": []}))
 
         earlier = {"id": "cancel", "publicationDate": "2026-12-10", "displayTime": "19:00",
                    "text": "БО-254\n2,4-\n5-6-"}
@@ -129,6 +135,75 @@ class ImportTests(unittest.TestCase):
                 ("2026-12-11", 5, 1, None),
                 ("2026-12-11", 6, 1, None),
             ])
+
+    def test_group_bare_dash_cancels_all_template_pairs(self):
+        with sqlite3.connect(self.db) as conn:
+            conn.executemany(
+                "INSERT INTO lessons (group_name, day, pair, week, subject, teacher, room) "
+                "VALUES ('БО-254', 'Пятница', ?, 'red', 'Предмет', 'Учитель', '100')",
+                [(1,), (3,), (4,)],
+            )
+        post = {"id": "all", "publicationDate": "2026-12-10", "displayTime": "19:00", "text": "БО-254\n-"}
+        self.assertEqual(extract(post, [], model=lambda _: self.fail("unexpected model call"))["changes"], [])
+        report = self.run_import([post], {}, True)
+        self.assertFalse(report["review"])
+        self.assertEqual(
+            {(row["pair"], row["removed"]) for row in report["pairs_changed"]},
+            {(1, False), (2, False), (3, False), (4, False)},
+        )
+        with sqlite3.connect(self.db) as conn:
+            rows = conn.execute(
+                "SELECT pair, cancelled, subject FROM max_schedule_overrides WHERE on_date='2026-12-11' ORDER BY pair"
+            ).fetchall()
+        self.assertEqual(rows, [(1, 1, None), (2, 1, None), (3, 1, None), (4, 1, None)])
+        with patch.dict(os.environ, {"DATABASE_PATH": str(self.db)}):
+            pairs, custom = resolve_day("БО-254", "Пятница", "red", "2026-12-11")
+        self.assertTrue(custom)
+        self.assertEqual(pairs, [])
+
+        # Inline form and a later restore for one pair must not keep the whole day cancelled.
+        restore = {"id": "one", "publicationDate": "2026-12-10", "displayTime": "19:40",
+                   "text": "БО-254\n2 Алгебра Иванов 201"}
+        self.run_import([
+            restore,
+            {"id": "inline", "publicationDate": "2026-12-10", "displayTime": "19:10", "text": "БО-254 -"},
+        ], {
+            "one": change("БО-254", [2], "2 Алгебра Иванов 201",
+                          subject="Алгебра", teacher="Иванов", room="201"),
+        }, True)
+        with sqlite3.connect(self.db) as conn:
+            rows = {
+                pair: (cancelled, subject)
+                for pair, cancelled, subject in conn.execute(
+                    "SELECT pair, cancelled, subject FROM max_schedule_overrides WHERE on_date='2026-12-11'"
+                )
+            }
+        self.assertEqual(rows[2], (0, "Алгебра"))
+        self.assertEqual(rows[1], (1, None))
+        with patch.dict(os.environ, {"DATABASE_PATH": str(self.db)}):
+            pairs, _ = resolve_day("БО-254", "Пятница", "red", "2026-12-11")
+        self.assertEqual([p["pair"] for p in pairs], [2])
+        self.assertEqual(pairs[0]["subject"], "Алгебра")
+
+    def test_model_cannot_add_ungrounded_extra_pairs_beside_dashes(self):
+        text = "БО-254\n2-\n3 Математика Невидомская 302"
+        invented = change("БО-254", [5], "5 История Дроздов 7",
+                          subject="История", teacher="Дроздов", room="7")
+        real = change("БО-254", [3], "3 Математика Невидомская 302",
+                      subject="Математика", teacher="Невидомская", room="302")
+        junk = {"id": "junk", "publicationDate": "2026-12-11", "displayTime": "10:00", "text": text}
+        report = self.run_import([junk], {"junk": invented})
+        # Invented pair 5 is dropped; dash cancel for pair 2 still applies.
+        self.assertEqual(
+            {(row["pair"], row.get("action")) for row in report["decisions"]},
+            {(2, "cancel")},
+        )
+        good = {"id": "good", "publicationDate": "2026-12-11", "displayTime": "10:05", "text": text}
+        report = self.run_import([good], {"good": real}, True)
+        self.assertEqual(
+            {(row["pair"], row["action"]) for row in report["decisions"]},
+            {(2, "cancel"), (3, "update")},
+        )
 
     def test_equal_times_added_slots_and_date_scope(self):
         def post(body, stamp="16:00", day="2026-12-10"):

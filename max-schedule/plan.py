@@ -3,7 +3,10 @@ from collections import Counter
 from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
-from extract import FIELDS, GROUP, HEADER, PAIR_PREFIX, dash_pairs, group_blocks, pair_numbers, table_changes, text_dash_only
+from extract import (
+    FIELDS, GROUP, HEADER, PAIR_PREFIX, cancel_all_line, dash_instruction,
+    group_blocks, pair_numbers, table_changes, text_dash_only,
+)
 
 MOSCOW = ZoneInfo("Europe/Moscow")
 MONTHS = "января февраля марта апреля мая июня июля августа сентября октября ноября декабря".split()
@@ -133,13 +136,15 @@ def post_changes(record):
     blocks = list(group_blocks(record["text"]))
     cancellations = []
     for order, group, line in blocks:
-        pairs = dash_pairs(line)
-        if pairs:
-            cancellations.append((order, {
-                "date": None, "group": group, "subgroup": None, "pairs": pairs, "action": "cancel",
-                **dict.fromkeys(FIELDS), "changed": [], "quote": line, "review": False,
-                "_confirmed_dash": True,
-            }))
+        kind = dash_instruction(line)
+        if not kind:
+            continue
+        cancellations.append((order, {
+            "date": None, "group": group, "subgroup": None,
+            "pairs": [] if kind == "all" else kind, "action": "cancel",
+            **dict.fromkeys(FIELDS), "changed": [], "quote": line, "review": False,
+            "_confirmed_dash": True, "_cancel_all": kind == "all",
+        }))
     if not cancellations:
         return model_changes
 
@@ -147,9 +152,18 @@ def post_changes(record):
     # authority, including the order of instructions inside a single post.
     updates = []
     for change in model_changes:
-        if not result["is_pdf"] and not record["visual"] and dash_pairs(change["quote"]):
+        quote = change["quote"].strip()
+        if not result["is_pdf"] and not record["visual"]:
+            if dash_instruction(quote) or cancel_all_line(quote):
+                continue
+            number = PAIR_PREFIX.match(quote)
+            match = matching_line(blocks, change, number) if number else None
+            # Drop free-floating model rows that are not grounded in a group block.
+            if match is None:
+                continue
+            updates.append((match[0], change))
             continue
-        number = PAIR_PREFIX.match(change["quote"].strip()) if not result["is_pdf"] else None
+        number = PAIR_PREFIX.match(quote) if not result["is_pdf"] else None
         match = matching_line(blocks, change, number) if number else None
         updates.append((match[0] if match else -1, change))
     return [change for _, change in sorted(updates + cancellations, key=lambda item: item[0])]
@@ -251,7 +265,14 @@ def build_plan(conn, records):
             counts = Counter(pair for (pair,) in conn.execute(
                 "SELECT pair FROM lessons WHERE group_name=? AND day=? AND week=?",
                 (group, DAYS[target.weekday()], week)))
-            for pair in change["pairs"]:
+            pairs = list(change["pairs"])
+            if change.get("_cancel_all"):
+                pairs = sorted(counts)
+                if not pairs:
+                    reviews.append({**evidence, "group": group, "pairs": [],
+                                    "reason": "В шаблоне нет пар для отмены группы"})
+                    continue
+            for pair in pairs:
                 key = (target.isoformat(), group, pair)
                 if structured and len(pdf_slots.get((norm(change["group"]), pair), ())) > 1:
                     reviews.append({**evidence, "group": group, "pair": pair, "reason": "В PDF есть две разные строки для пары"})
@@ -278,5 +299,6 @@ def build_plan(conn, records):
                         row["values"][field] = change[field] or ""
                         row["sources"][field] = evidence
                 decisions.append({**evidence, "group": group, "pair": pair,
-                                  "action": change["action"], "fields": {f: change[f] for f in change["changed"]}})
+                                  "action": change["action"], "fields": {f: change[f] for f in change["changed"]},
+                                  **({"cancel_all": True} if change.get("_cancel_all") else {})})
     return overrides, decisions, reviews

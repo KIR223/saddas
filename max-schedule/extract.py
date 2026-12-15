@@ -15,6 +15,8 @@ fitz.set_messages(stream=sys.stderr)
 
 GROUP = r"[А-ЯЁA-Z]{2,6}\s*[-–—]\s*\d{2,5}(?:\s*/\s*\d+)?"
 GROUP_LINE = re.compile(rf"(?im)^\s*{GROUP}[ \t]*$")
+GROUP_CANCEL_LINE = re.compile(rf"(?im)^\s*({GROUP})\s*[-–—]\s*$")
+CANCEL_ALL_LINE = re.compile(r"^[ \t]*[-–—][ \t]*$")
 PAIR_LINE = re.compile(r"(?m)^[ \t]*(?:пара[ \t]+)?\d{1,2}(?:[ \t]*[,–—-][ \t]*\d{1,2})*(?=[ \t–—-]|$)", re.I)
 NOTICE = re.compile(r"(?i)\b(?:распоряжение|замен[аы]|изменения)\s+(?:в\s+группах|в\s+расписании|на\s+\d|учебных)")
 DATE = r"\d{1,2}\.\d{1,2}(?:\.\d{4})?"
@@ -51,9 +53,10 @@ header_date — числовая дата действия из заголовк
 или номер исходной пары из колонки, если там указан перенос на другую пару. Перенос пометь review.
 В changed перечисли только явно изменённые поля, в том числе при явной очистке поля (null).
 Неизвестные значения — null без changed. Номера пар — целые числа. Для практики без пары — practice и [].
-Отмену извлекай только при явной формулировке. «4-» / «3,4-» — unknown и review.
+Отмену извлекай только при явной формулировке. «4-» / «3,4-» / «4-5-» и строка из одного тире после кода группы
+обрабатываются правилами сервиса — для них верни changes: [] без выдуманных пар.
 quote — буквальный фрагмент, начиная с номера или списка номеров пары и включая изменение. Любую неоднозначность пометь review.
-Верни только JSON по схеме, без Markdown.
+Не добавляй пары, которых нет в тексте. Верни только JSON по схеме, без Markdown.
 """
 
 
@@ -70,9 +73,17 @@ def selected_media(post):
             yield attachment
 
 
+def has_group_cancel(text):
+    if GROUP_CANCEL_LINE.search(text):
+        return True
+    return any(cancel_all_line(line) for _, _, line in group_blocks(text))
+
+
 def candidate(post):
-    return bool(list(selected_media(post)) or NOTICE.search(post["text"]) or
-                (GROUP_LINE.search(post["text"]) and PAIR_LINE.search(post["text"])))
+    text = post["text"]
+    return bool(list(selected_media(post)) or NOTICE.search(text) or
+                (GROUP_LINE.search(text) and PAIR_LINE.search(text)) or
+                has_group_cancel(text))
 
 
 def attachment_path(media, root, pdf_dir):
@@ -112,8 +123,15 @@ def pair_numbers(numbering):
     return list(dict.fromkeys(result))
 
 
+def cancel_all_line(line):
+    """Bare dash after a group means the group has no pairs that day."""
+    return bool(CANCEL_ALL_LINE.fullmatch(line.strip()))
+
+
 def dash_pairs(line):
     stripped = line.strip()
+    if cancel_all_line(stripped):
+        return []
     if stripped[-1:] not in {"-", "–", "—"}:
         return []
     match = PAIR_PREFIX.fullmatch(stripped[:-1].rstrip())
@@ -123,19 +141,39 @@ def dash_pairs(line):
 def group_blocks(text):
     group = None
     for order, line in enumerate(text.splitlines()):
-        line = line.strip()
-        if re.fullmatch(GROUP, line, re.I):
-            group = line
-        elif group and line:
-            yield order, group, line
+        raw = line.strip()
+        if not raw:
+            continue
+        inline = GROUP_CANCEL_LINE.fullmatch(raw)
+        if inline:
+            yield order, inline.group(1), "-"
+            group = inline.group(1)
+            continue
+        if re.fullmatch(GROUP, raw, re.I):
+            group = raw
+        elif group:
+            yield order, group, raw
+
+
+def dash_instruction(line):
+    if cancel_all_line(line):
+        return "all"
+    pairs = dash_pairs(line)
+    return pairs or None
 
 
 def text_dash_only(text):
-    body = [line.strip() for line in text.splitlines()
-            if line.strip() and not re.fullmatch(GROUP, line.strip(), re.I)
-            and not HEADER.fullmatch(line.strip())]
     blocks = list(group_blocks(text))
-    return bool(body) and len(body) == len(blocks) and all(dash_pairs(line) for _, _, line in blocks)
+    if not blocks or not all(dash_instruction(line) for _, _, line in blocks):
+        return False
+    for line in text.splitlines():
+        raw = line.strip()
+        if (not raw or HEADER.fullmatch(raw) or re.fullmatch(GROUP, raw, re.I)
+                or GROUP_CANCEL_LINE.fullmatch(raw)):
+            continue
+        if not dash_instruction(raw):
+            return False
+    return True
 
 
 def table_changes(pdf_text):
