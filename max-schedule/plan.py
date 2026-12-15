@@ -182,15 +182,16 @@ def check_change(record, change):
     if not quoted_pairs.string[quoted_pairs.end():].strip(" -–—"):
         raise ValueError("Неясный смысл записи с тире")
     result = record["result"]
-    if result["is_pdf"] and "structured_pdf" not in result:
+    structured = bool(result.get("structured_pdf"))
+    if result["is_pdf"] and not structured:
         raise ValueError("Для PDF не подтверждена связь полей с одной строкой")
-    if not result["is_pdf"] and not record["visual"]:
+    if not result["is_pdf"] and not structured and not record["visual"]:
         match = matching_line(group_blocks(record["text"]), change, quoted_pairs)
         if match is None:
             raise ValueError("Фрагмент не найден в блоке указанной группы")
         change["quote"] = match[1]
     changed = change["changed"]
-    if change["action"] == "update" and not changed and not result["is_pdf"] and not record["visual"]:
+    if change["action"] == "update" and not changed and not result["is_pdf"] and not structured and not record["visual"]:
         changed = [field for field in FIELDS if change[field] and norm(change[field]) in norm(change["quote"])]
         change["changed"] = changed
     if change["action"] == "cancel":
