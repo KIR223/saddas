@@ -16,19 +16,22 @@ jobs:
           host: ${{ secrets.DEPLOY_HOST }}
           username: ${{ secrets.DEPLOY_USER }}
           password: ${{ secrets.DEPLOY_PASSWORD }}
-          command_timeout: 45m
+          command_timeout: 20m
           script: |
             set -euo pipefail
             cd /opt/melmk-schedule
-            # force-push main не даёт обычный git pull — берём remote как есть
             git fetch origin main
             git checkout -B main
             git reset --hard origin/main
-            # Сначала поднять API/фронт из уже собранных образов — сайт не должен падать на build.
-            docker compose -f docker-compose.yml up -d --no-build || docker compose -f docker-compose.yml up -d --build
+            # Снять зависшие buildkit-сборки, чтобы сайт снова поднялся.
+            docker buildx prune -f || true
+            # Поднять backend/frontend без пересборки.
+            docker compose -f docker-compose.yml up -d --no-build
+            # max-schedule: сначала без build; если образа нет — тогда собрать.
             if [ -f compose.max.yml ] && [ -f max-schedule/.env ]; then
-              docker compose -f docker-compose.yml -f compose.max.yml build max-schedule
-              docker compose -f docker-compose.yml -f compose.max.yml up -d
-            else
-              docker compose up -d --build
+              if ! docker compose -f docker-compose.yml -f compose.max.yml up -d --no-build; then
+                docker compose -f docker-compose.yml -f compose.max.yml build max-schedule
+                docker compose -f docker-compose.yml -f compose.max.yml up -d
+              fi
             fi
+            docker compose -f docker-compose.yml ps
