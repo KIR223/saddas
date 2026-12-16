@@ -13,6 +13,9 @@ from jsonschema import validate
 
 fitz.set_messages(stream=sys.stderr)
 
+# Bump when extract/plan semantics change so stored MAX posts are re-parsed.
+PARSER_REVISION = 3
+
 GROUP = r"[А-ЯЁA-Z]{2,6}\s*[-–—]\s*\d{2,5}(?:\s*/\s*\d+)?"
 GROUP_LINE = re.compile(rf"(?im)^\s*{GROUP}[ \t]*$")
 GROUP_CANCEL_LINE = re.compile(rf"(?im)^\s*({GROUP})\s*[-–—]\s*$")
