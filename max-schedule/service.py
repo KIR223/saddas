@@ -9,7 +9,7 @@ from contextlib import closing
 from datetime import date, datetime
 from pathlib import Path
 
-from extract import candidate, extract, fingerprint, read_attachments
+from extract import PARSER_REVISION, candidate, extract, fingerprint, read_attachments
 from plan import build_plan, published_at
 
 HERE = Path(__file__).resolve().parent
@@ -116,7 +116,8 @@ def prepare(export, pdf_dir, previous, live, parser=extract):
         order = ranks[stamp]
         ranks[stamp] += 1
         old = records.get(key)
-        if old is not None and old[0] == digest and old[1]["published"] == stamp:
+        if (old is not None and old[0] == digest and old[1]["published"] == stamp
+                and old[1].get("parser_revision") == PARSER_REVISION):
             records[key] = (digest, {**old[1], "identity": identity, "order": order})
             continue
         if old and any(path is None for _, path, _ in attachments):
@@ -128,6 +129,7 @@ def prepare(export, pdf_dir, previous, live, parser=extract):
         }
         records[key] = (digest, {
             "result": result, "published": stamp, "order": order, "identity": identity,
+            "parser_revision": PARSER_REVISION,
             "text": post["text"] if selected else "",
             "files": [media.get("name") or media.get("type") for media, _, _ in attachments],
             "visual": any(media.get("type") == "photo" for media, _, _ in attachments),
@@ -154,7 +156,7 @@ def cached_parser(post, attachments):
     selectors = [os.getenv(key) for key in ("MODEL_PROVIDER", "MODEL_NAME", "MODEL_ENDPOINT", "YANDEX_FOLDER_ID")]
     from hashlib import sha256
     from extract import SCHEMA, PROMPT
-    key = sha256(dumps([selectors, SCHEMA, PROMPT, fingerprint(post, attachments)]).encode()).hexdigest()
+    key = sha256(dumps([PARSER_REVISION, selectors, SCHEMA, PROMPT, fingerprint(post, attachments)]).encode()).hexdigest()
     directory = Path(os.getenv("MAX_WORK_DIR", HERE / "work")) / "extractions"
     destination = directory / (key + ".json")
     if destination.exists():

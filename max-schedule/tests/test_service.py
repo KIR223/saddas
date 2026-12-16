@@ -7,7 +7,10 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from extract import candidate, dash_pairs, extract
+from extract import (
+    candidate, cancel_all_line, dash_instruction, dash_pairs, extract, read_excel,
+    read_pdf, table_changes, text_dash_only,
+)
 from service import BACKEND, import_posts
 from app.db import resolve_day
 from app.migrations import apply_migrations
@@ -110,6 +113,12 @@ class ImportTests(unittest.TestCase):
             self.assertEqual(dash_pairs(line), expected, line)
             if expected:
                 self.assertTrue(candidate({"text": f"БО-254\n{line}"}), line)
+        self.assertTrue(cancel_all_line("-"))
+        self.assertEqual(dash_instruction("-"), "all")
+        self.assertTrue(text_dash_only("БО-254\n-"))
+        self.assertTrue(text_dash_only("КС-258 -"))
+        self.assertTrue(candidate({"text": "БО-254\n-", "media": []}))
+        self.assertTrue(candidate({"text": "КС-258 —", "media": []}))
 
         earlier = {"id": "cancel", "publicationDate": "2026-12-10", "displayTime": "19:00",
                    "text": "БО-254\n2,4-\n5-6-"}
@@ -129,6 +138,75 @@ class ImportTests(unittest.TestCase):
                 ("2026-12-11", 5, 1, None),
                 ("2026-12-11", 6, 1, None),
             ])
+
+    def test_group_bare_dash_cancels_all_template_pairs(self):
+        with sqlite3.connect(self.db) as conn:
+            conn.executemany(
+                "INSERT INTO lessons (group_name, day, pair, week, subject, teacher, room) "
+                "VALUES ('БО-254', 'Пятница', ?, 'red', 'Предмет', 'Учитель', '100')",
+                [(1,), (3,), (4,)],
+            )
+        post = {"id": "all", "publicationDate": "2026-12-10", "displayTime": "19:00", "text": "БО-254\n-"}
+        self.assertEqual(extract(post, [], model=lambda _: self.fail("unexpected model call"))["changes"], [])
+        report = self.run_import([post], {}, True)
+        self.assertFalse(report["review"])
+        self.assertEqual(
+            {(row["pair"], row["removed"]) for row in report["pairs_changed"]},
+            {(1, False), (2, False), (3, False), (4, False)},
+        )
+        with sqlite3.connect(self.db) as conn:
+            rows = conn.execute(
+                "SELECT pair, cancelled, subject FROM max_schedule_overrides WHERE on_date='2026-12-11' ORDER BY pair"
+            ).fetchall()
+        self.assertEqual(rows, [(1, 1, None), (2, 1, None), (3, 1, None), (4, 1, None)])
+        with patch.dict(os.environ, {"DATABASE_PATH": str(self.db)}):
+            pairs, custom = resolve_day("БО-254", "Пятница", "red", "2026-12-11")
+        self.assertTrue(custom)
+        self.assertEqual(pairs, [])
+
+        # Inline form and a later restore for one pair must not keep the whole day cancelled.
+        restore = {"id": "one", "publicationDate": "2026-12-10", "displayTime": "19:40",
+                   "text": "БО-254\n2 Алгебра Иванов 201"}
+        self.run_import([
+            restore,
+            {"id": "inline", "publicationDate": "2026-12-10", "displayTime": "19:10", "text": "БО-254 -"},
+        ], {
+            "one": change("БО-254", [2], "2 Алгебра Иванов 201",
+                          subject="Алгебра", teacher="Иванов", room="201"),
+        }, True)
+        with sqlite3.connect(self.db) as conn:
+            rows = {
+                pair: (cancelled, subject)
+                for pair, cancelled, subject in conn.execute(
+                    "SELECT pair, cancelled, subject FROM max_schedule_overrides WHERE on_date='2026-12-11'"
+                )
+            }
+        self.assertEqual(rows[2], (0, "Алгебра"))
+        self.assertEqual(rows[1], (1, None))
+        with patch.dict(os.environ, {"DATABASE_PATH": str(self.db)}):
+            pairs, _ = resolve_day("БО-254", "Пятница", "red", "2026-12-11")
+        self.assertEqual([p["pair"] for p in pairs], [2])
+        self.assertEqual(pairs[0]["subject"], "Алгебра")
+
+    def test_model_cannot_add_ungrounded_extra_pairs_beside_dashes(self):
+        text = "БО-254\n2-\n3 Математика Невидомская 302"
+        invented = change("БО-254", [5], "5 История Дроздов 7",
+                          subject="История", teacher="Дроздов", room="7")
+        real = change("БО-254", [3], "3 Математика Невидомская 302",
+                      subject="Математика", teacher="Невидомская", room="302")
+        junk = {"id": "junk", "publicationDate": "2026-12-11", "displayTime": "10:00", "text": text}
+        report = self.run_import([junk], {"junk": invented})
+        # Invented pair 5 is dropped; dash cancel for pair 2 still applies.
+        self.assertEqual(
+            {(row["pair"], row.get("action")) for row in report["decisions"]},
+            {(2, "cancel")},
+        )
+        good = {"id": "good", "publicationDate": "2026-12-11", "displayTime": "10:05", "text": text}
+        report = self.run_import([good], {"good": real}, True)
+        self.assertEqual(
+            {(row["pair"], row["action"]) for row in report["decisions"]},
+            {(2, "cancel"), (3, "update")},
+        )
 
     def test_equal_times_added_slots_and_date_scope(self):
         def post(body, stamp="16:00", day="2026-12-10"):
@@ -165,6 +243,113 @@ class ImportTests(unittest.TestCase):
         self.assertEqual(actual[3]["subject"], "История")
         self.assertTrue(actual[3]["replaced"])
         self.assertEqual(actual[4]["subject"], "Физика")
+
+    def test_pdf_empty_windows_are_cancellations(self):
+        sample = Path("/home/ubuntu/.cursor/projects/workspace/uploads/16.12_6bab.pdf")
+        if not sample.is_file():
+            self.skipTest("Нет образца PDF распоряжения")
+        text, images = read_pdf(sample)
+        self.assertEqual(images, [])
+        changes = table_changes(text)
+        self.assertIsNotNone(changes)
+        cancels = {(row["group"], tuple(row["pairs"])) for row in changes if row["action"] == "cancel"}
+        self.assertIn(("МХ-257", (1, 2, 3)), cancels)
+        self.assertIn(("РТ-262", (3, 4, 5)), cancels)
+        self.assertIn(("АГ-246", (3, 4, 5)), cancels)
+        self.assertIn(("ПЭ-269", (4,)), cancels)
+        updates = [row for row in changes if row["action"] == "update"]
+        self.assertTrue(any(row["group"] == "КС-268" and row["pairs"] == [1, 2] for row in updates))
+
+        # Import applies PDF window cancels without calling the model.
+        for group, pairs in (("МХ-257", (1, 2, 3)), ("РТ-262", (3,))):
+            with sqlite3.connect(self.db) as conn:
+                for pair in pairs:
+                    conn.execute(
+                        "INSERT INTO lessons (group_name, day, pair, week, subject, teacher, room) "
+                        "VALUES (?, 'Среда', ?, 'green', 'Предмет', 'Учитель', '100')",
+                        (group, pair),
+                    )
+                conn.execute("INSERT OR IGNORE INTO groups(code) VALUES (?)", (group,))
+        pdf_dir = self.directory / "pdfs"
+        pdf_dir.mkdir()
+        target = pdf_dir / "16.12.pdf"
+        target.write_bytes(sample.read_bytes())
+        post = {
+            "id": "pdf", "publicationDate": "2026-12-15", "displayTime": "18:00",
+            "text": "Распоряжение",
+            "media": [{"type": "file", "name": "16.12.pdf", "savedAs": "16.12.pdf"}],
+        }
+        self.dump.write_text(json.dumps({"exportedAt": "2026-12-15T15:00:00Z", "posts": [post]}))
+        report = import_posts(
+            self.db, self.dump, pdf_dir, apply=True,
+            parser=lambda post, attachments: extract(post, attachments, model=lambda _: self.fail("model")),
+        )
+        cancelled = {
+            (row["group"], row["pair"])
+            for row in report["decisions"] if row["action"] == "cancel"
+        }
+        # PDF cancels 1,2,3 then restores/replaces pair 3 and adds pair 4.
+        self.assertTrue({("МХ-257", 1), ("МХ-257", 2), ("МХ-257", 3)}.issubset(cancelled))
+        self.assertIn(("РТ-262", 3), cancelled)
+        with patch.dict(os.environ, {"DATABASE_PATH": str(self.db)}):
+            pairs, custom = resolve_day("МХ-257", "Среда", "green", "2026-12-16")
+        self.assertTrue(custom)
+        by_pair = {row["pair"]: row for row in pairs}
+        self.assertNotIn(1, by_pair)
+        self.assertNotIn(2, by_pair)
+        self.assertEqual(by_pair[3]["subject"], "Компьютерная графика")
+        self.assertEqual(by_pair[4]["subject"], "ТОХТ")
+
+    def test_excel_disposition_empty_pair_is_cancel(self):
+        from openpyxl import Workbook
+
+        path = self.directory / "order.xlsx"
+        book = Workbook()
+        sheet = book.active
+        sheet.append(["Группа", "Пара", "Замена", "", ""])
+        sheet.append(["", "", "Дисциплина", "Преподаватель", "ауд"])
+        sheet.append(["МХ-257", "5", "", "", ""])
+        sheet.append(["КС-258", "3,4", "ОАиПр", "Леонов", "403"])
+        book.save(path)
+        text, changes = read_excel(path)
+        self.assertIn("Таблицы:", text)
+        self.assertEqual(
+            [(row["group"], row["pairs"], row["action"]) for row in changes],
+            [("МХ-257", [5], "cancel"), ("КС-258", [3, 4], "update")],
+        )
+        with sqlite3.connect(self.db) as conn:
+            conn.execute(
+                "INSERT INTO lessons (group_name, day, pair, week, subject, teacher, room) "
+                "VALUES ('МХ-257', 'Пятница', 5, 'red', 'Предмет', 'Учитель', '100')"
+            )
+            conn.execute("INSERT OR IGNORE INTO groups(code) VALUES ('МХ-257')")
+            conn.execute("INSERT OR IGNORE INTO groups(code) VALUES ('КС-258')")
+            conn.execute(
+                "INSERT INTO lessons (group_name, day, pair, week, subject, teacher, room) "
+                "VALUES ('КС-258', 'Пятница', 3, 'red', 'Старое', 'Учитель', '100')"
+            )
+            conn.execute(
+                "INSERT INTO lessons (group_name, day, pair, week, subject, teacher, room) "
+                "VALUES ('КС-258', 'Пятница', 4, 'red', 'Старое', 'Учитель', '100')"
+            )
+        xdir = self.directory / "files"
+        xdir.mkdir()
+        (xdir / "order.xlsx").write_bytes(path.read_bytes())
+        post = {
+            "id": "xls", "publicationDate": "2026-12-10", "displayTime": "19:00",
+            "text": "",
+            "media": [{"type": "file", "name": "order.xlsx", "savedAs": "order.xlsx"}],
+        }
+        self.dump.write_text(json.dumps({"exportedAt": "2026-12-11T12:00:00Z", "posts": [post]}))
+        report = import_posts(
+            self.db, self.dump, xdir, apply=True,
+            parser=lambda post, attachments: extract(post, attachments, model=lambda _: self.fail("model")),
+        )
+        self.assertFalse(report["review"])
+        self.assertEqual(
+            {(row["group"], row["pair"], row["action"]) for row in report["decisions"]},
+            {("МХ-257", 5, "cancel"), ("КС-258", 3, "update"), ("КС-258", 4, "update")},
+        )
 
     @unittest.skipUnless(os.getenv("MAX_SAMPLE_EXPORT"), "Требуется исходная выгрузка MAX")
     def test_supplied_export_and_four_pdfs(self):
