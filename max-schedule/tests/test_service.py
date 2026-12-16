@@ -301,7 +301,10 @@ class ImportTests(unittest.TestCase):
         self.assertEqual(by_pair[4]["subject"], "ТОХТ")
 
     def test_excel_disposition_empty_pair_is_cancel(self):
-        from openpyxl import Workbook
+        try:
+            from openpyxl import Workbook
+        except ImportError:
+            self.skipTest("openpyxl не установлен")
 
         path = self.directory / "order.xlsx"
         book = Workbook()

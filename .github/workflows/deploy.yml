@@ -24,12 +24,11 @@ jobs:
             git fetch origin main
             git checkout -B main
             git reset --hard origin/main
-            export DOCKER_BUILDKIT=1
-            export COMPOSE_HTTP_TIMEOUT=300
+            # Сначала поднять API/фронт из уже собранных образов — сайт не должен падать на build.
+            docker compose -f docker-compose.yml up -d --no-build || docker compose -f docker-compose.yml up -d --build
             if [ -f compose.max.yml ] && [ -f max-schedule/.env ]; then
-              docker compose -f docker-compose.yml -f compose.max.yml build --parallel
+              docker compose -f docker-compose.yml -f compose.max.yml build max-schedule
               docker compose -f docker-compose.yml -f compose.max.yml up -d
             else
-              docker compose build --parallel
-              docker compose up -d
+              docker compose up -d --build
             fi

@@ -240,7 +240,10 @@ def table_changes(pdf_text):
 
 def excel_tables(path):
     """Read disposition .xlsx as the same five-column row lists used for PDFs."""
-    from openpyxl import load_workbook
+    try:
+        from openpyxl import load_workbook
+    except ImportError as exc:
+        raise ValueError("Для Excel-распоряжений нужен пакет openpyxl") from exc
 
     workbook = load_workbook(path, data_only=True)
     tables = []
