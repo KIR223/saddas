@@ -11,13 +11,15 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app/max-schedule
-COPY max-schedule/package.json max-schedule/package-lock.json max-schedule/requirements.txt ./
+COPY max-schedule/package.json max-schedule/package-lock.json ./
 RUN npm ci --omit=dev \
     && npx playwright install --with-deps chromium \
     && rm -rf /var/lib/apt/lists/* \
-    && python3 -m venv /opt/max-venv \
-    && /opt/max-venv/bin/pip install --no-cache-dir -r requirements.txt \
     && install -d -m 0700 -o node -g node /state
+
+COPY max-schedule/requirements.txt ./
+RUN python3 -m venv /opt/max-venv \
+    && /opt/max-venv/bin/pip install --no-cache-dir -r requirements.txt
 
 COPY max-schedule/watch.mjs max-schedule/session.mjs max-schedule/service.py max-schedule/extract.py max-schedule/plan.py ./
 COPY backend/app/migrations /app/backend/app/migrations
