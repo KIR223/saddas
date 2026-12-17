@@ -171,7 +171,9 @@ def cached_parser(post, attachments):
         path = line_dir / (line_key + ".json")
         if path.exists():
             return json.loads(path.read_text())
+        from jsonschema import validate
         response = make_request(content)
+        validate(response, SCHEMA)
         if response.get("changes"):
             write_json(path, response)
         return response

@@ -354,6 +354,19 @@ class ImportTests(unittest.TestCase):
             {("МХ-257", 5, "cancel"), ("КС-258", 3, "update"), ("КС-258", 4, "update")},
         )
 
+    def test_model_receives_one_source_line_and_reports_unparsed_line(self):
+        def model(content):
+            text = content[0]["text"]
+            self.assertEqual(len(text.splitlines()),2)
+            line = text.splitlines()[1]
+            if "КПР" in line:
+                return {"header_date":None,"changes":[change("wrong", [1], "wrong",subject="КПР",teacher="Юрко",room="313")]}
+            return {"header_date":None,"changes":[]}
+        result = extract({"text":"ЮР-2513/1,2\n1КПР Юрко 313\n2 неизвестная запись"}, [], model=model)
+        self.assertEqual([x["group"] for x in result["changes"]], ["ЮР-2513/1","ЮР-2513/2"])
+        self.assertEqual(len(result["problems"]),2)
+        self.assertTrue(result["partial"])
+
     def test_daytime_pdf_series_and_empty_cells(self):
         pdf = self.directory / "14.12.pdf"
         import pymupdf
