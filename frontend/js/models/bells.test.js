@@ -15,4 +15,9 @@ const out=mergeDayScheduleOut({pairs:[{pair:1,subject:'Физика',start:'12:0
 assert.equal(out[0].start,'12:00');
 const unknown=mergeDayScheduleOut({pairs:[{pair:12,subject:'Тест',start:null,end:null}]},[],day);
 assert.equal(unknown[0].start,'');
+const practice=mergeDayScheduleOut({pairs:[{pair:0,day_event:true,subject:'Производственная практика',teacher:'Юдина',start:null,end:null}]},[],day);
+assert.equal(practice.length,1);
+assert.equal(practice[0].pair,0);
+assert.equal(practice[0].start,'');
+assert.equal(practice[0].end,'');
 console.log('server bells and explicit times: OK');

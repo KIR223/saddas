@@ -15,6 +15,7 @@ class GroupsOut(BaseModel):
 
 
 class PairOut(BaseModel):
+    day_event: bool = False
     replaced: bool = False
     original: dict | None = None
     pair: int

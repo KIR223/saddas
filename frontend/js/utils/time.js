@@ -94,7 +94,8 @@ export function nowMinutes(now = moscowNow()) {
  * @param {Date} [now]
  */
 export function findNowNext(lessons, now = moscowNow()) {
-  const sorted = [...lessons].sort((a, b) => toMinutes(a.start) - toMinutes(b.start));
+  const sorted = lessons.filter(l => l.pair !== 0 && l.start && l.end)
+    .sort((a, b) => toMinutes(a.start) - toMinutes(b.start));
   const nm = nowMinutes(now);
 
   if (!sorted.length) {

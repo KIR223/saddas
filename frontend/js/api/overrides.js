@@ -160,7 +160,7 @@ export function mergeDayScheduleOut(dayOut, baseLessons = [], dayKey = 1) {
 
   for (const p of dayOut?.pairs || []) {
     const pair = Number(p.pair) || 0;
-    if (!pair) continue;
+    if (!pair && !p.day_event) continue;
     const candidates = baseByPair.get(pair) || [];
     const base = candidates.find(lesson => sameContent(lesson, p)) || candidates[0];
     const subject = String(p.subject || '').trim();

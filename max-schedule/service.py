@@ -212,6 +212,11 @@ def import_posts(db, export, pdf_dir=None, *, apply=False, live=False, parser=ca
                 "SELECT * FROM max_schedule_overrides"
             ):
                 existing[(day, group, pair)] = (cancelled, subject, teacher, room, sources)
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE name='max_schedule_day_events'").fetchone():
+            for day, group, pair, cancelled, subject, teacher, room, sources in conn.execute(
+                "SELECT * FROM max_schedule_day_events"
+            ):
+                existing[(day, group, pair)] = (cancelled, subject, teacher, room, sources)
         proposed = {
             key: (int(row["cancelled"]), *(row["values"].get(f) for f in ("subject", "teacher", "room")),
                   dumps(row["sources"]))
@@ -236,11 +241,12 @@ def import_posts(db, export, pdf_dir=None, *, apply=False, live=False, parser=ca
                     conn.execute(
                         "INSERT OR REPLACE INTO max_schedule_posts VALUES (?, ?, ?)", (key, digest, dumps(record)))
             for key in sorted(affected):
+                table = "max_schedule_day_events" if key[2] == 0 else "max_schedule_overrides"
                 if key in proposed:
-                    conn.execute("INSERT OR REPLACE INTO max_schedule_overrides VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    conn.execute(f"INSERT OR REPLACE INTO {table} VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                                  (*key, *proposed[key]))
                 else:
-                    conn.execute("DELETE FROM max_schedule_overrides WHERE on_date=? AND group_name=? AND pair=?", key)
+                    conn.execute(f"DELETE FROM {table} WHERE on_date=? AND group_name=? AND pair=?", key)
         conn.commit()
         return {
             "mode": "apply" if apply else "dry-run",

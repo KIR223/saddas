@@ -404,6 +404,33 @@ class ImportTests(unittest.TestCase):
                                          "date": "15.12"}, [])
         self.assertEqual(target.isoformat(), "2026-12-17")
 
+    def test_unnumbered_practice_is_separate_dated_event(self):
+        tables = [[["Группа", "Пара", "Замена", "", ""],
+                   ["", "", "Дисциплина", "Преподаватель", "ауд"],
+                   ["БО-254", "", "Производственная практика", "Юдина", "215"]]]
+        pdf_text = "Таблицы: " + json.dumps(tables)
+        rows = table_changes(pdf_text)
+        self.assertEqual(rows[0]["pairs"], [])
+        self.assertEqual(rows[0]["room"], "215")
+        (self.directory / "11.12.pdf").write_bytes(b"%PDF-test")
+        post = {"id": "practice", "publicationDate": "2026-12-10", "displayTime": "16:00",
+                "text": "", "media": [{"type": "file", "name": "11.12.pdf", "savedAs": "11.12.pdf"}]}
+        self.dump.write_text(json.dumps({"exportedAt": "2026-12-11T12:00:00Z", "posts": [post]}))
+        parser = lambda *_: {"is_pdf": True, "pdf_names": ["11.12"], "pdf_text": pdf_text,
+                             "header_date": None, "structured_pdf": True, "changes": rows, "problems": []}
+        report = import_posts(self.db, self.dump, apply=True, parser=parser,
+                              from_date="2026-12-11", to_date="2026-12-11")
+        self.assertEqual(report["review"], [])
+        with sqlite3.connect(self.db) as conn:
+            self.assertEqual(conn.execute("SELECT pair,subject,teacher,room FROM max_schedule_day_events").fetchall(),
+                             [(0, "Производственная практика", "Юдина", "215")])
+            self.assertEqual(conn.execute("SELECT count(*) FROM max_schedule_overrides").fetchone()[0], 0)
+        with patch.dict(os.environ, {"DATABASE_PATH": str(self.db)}):
+            pairs, _ = resolve_day("БО-254", "Пятница", "red", "2026-12-11")
+        self.assertEqual([p["pair"] for p in pairs], [0, 2])
+        self.assertTrue(pairs[0]["day_event"])
+        self.assertEqual(import_posts(self.db, self.dump, apply=True, parser=parser)["pairs_changed"], [])
+
     @unittest.skipUnless(os.getenv("MAX_SAMPLE_EXPORT"), "Требуется исходная выгрузка MAX")
     def test_supplied_export_and_four_pdfs(self):
         export = Path(os.environ["MAX_SAMPLE_EXPORT"])

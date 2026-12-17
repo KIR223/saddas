@@ -33,7 +33,7 @@ export function mergeApiSchedule(data, schedule, info = {}) {
     const lessons = [...data.groups[name].days[dayKey]];
     for (const p of dayBlock.pairs || []) {
       const pair = Number(p.pair) || 0;
-      if (!pair) continue;
+      if (!pair && !p.day_event) continue;
       const slot = daySlots.find((t) => t.pair === pair) || {start:'',end:''};
       lessons.push(createLesson({
         pair,
@@ -133,7 +133,7 @@ export function lessonsFromDaySchedule(dayOut, dayKey = 1) {
   const lessons = [];
   for (const p of dayOut?.pairs || []) {
     const pair = Number(p.pair) || 0;
-    if (!pair) continue;
+    if (!pair && !p.day_event) continue;
     const slot = daySlots.find((t) => t.pair === pair) || {start:'',end:''};
     lessons.push(createLesson({
       pair,

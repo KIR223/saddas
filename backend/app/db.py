@@ -236,8 +236,12 @@ def resolve_day(group_name: str, day: str, week: str, on_date: str) -> tuple[lis
             SELECT pair, cancelled, subject, teacher, room
             FROM max_schedule_overrides
             WHERE group_name = ? AND on_date = ?
+            UNION ALL
+            SELECT pair, cancelled, subject, teacher, room
+            FROM max_schedule_day_events
+            WHERE group_name = ? AND on_date = ?
             """,
-            (group_name, on_date),
+            (group_name, on_date, group_name, on_date),
         ).fetchall()
     by_pair = {row["pair"]: row for row in overrides}
     template_counts = Counter(row["pair"] for row in template)
@@ -252,7 +256,7 @@ def resolve_day(group_name: str, day: str, week: str, on_date: str) -> tuple[lis
         value = _pair_dict(change)
         originals = [_pair_dict(row) for row in template if row['pair'] == change['pair']]
         replaced = value not in originals
-        return {**value, 'replaced': replaced,
+        return {**value, 'day_event': value['pair'] == 0, 'replaced': replaced,
                 'original': originals[0] if replaced and originals else None}
 
     pairs: list[dict] = []

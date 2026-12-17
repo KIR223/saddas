@@ -49,7 +49,7 @@ export function renderLessonCard(lesson, opts = {}) {
 
   const time = el('div', 'lesson-card__time');
   if (!lesson.isCurator) {
-    time.appendChild(el('div', 'lesson-card__pair', String(lesson.pair)));
+    time.appendChild(el('div', 'lesson-card__pair', lesson.pair === 0 ? '—' : String(lesson.pair)));
   } else {
     time.appendChild(el('div', 'lesson-card__pair', '★'));
   }
@@ -63,6 +63,7 @@ export function renderLessonCard(lesson, opts = {}) {
   body.appendChild(titleRow);
 
   const badges = el('div', 'lesson-card__row');
+  if (lesson.pair === 0) badges.appendChild(el('span', 'badge', 'Без номера пары'));
   if (!lesson.isCurator) {
     badges.appendChild(el('span', `badge badge--${lesson.type}`, TYPE_LABELS[lesson.type] || lesson.type));
   }
@@ -112,7 +113,7 @@ export function renderWeekLesson(lesson, opts = {}) {
   if (opts.isNow) box.classList.add('is-now');
   if (lesson.replaced) box.classList.add('is-changed');
   box.appendChild(el('div', 'week-lesson__subj', lesson.subject || '—'));
-  box.appendChild(el('div', 'week-lesson__meta', `${lesson.start}–${lesson.end}`));
+  box.appendChild(el('div', 'week-lesson__meta', lesson.pair === 0 ? 'Без номера пары' : `${lesson.start}–${lesson.end}`));
   const metaParts = [lesson.room, lesson.teacher].filter(Boolean).join(' · ');
   if (metaParts) box.appendChild(el('div', 'week-lesson__meta', metaParts));
   if (lesson.subgroup) box.appendChild(el('div', 'week-lesson__meta', `п/г ${lesson.subgroup}`));

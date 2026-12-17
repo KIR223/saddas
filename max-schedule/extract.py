@@ -196,12 +196,14 @@ def schedule_table_changes(tables):
             quote = " ".join(v for v in [number, *values] if v)
             fields = dict(zip(FIELDS, (value or None for value in values)))
             changed = [field for field, value in fields.items() if value is not None]
+            practice = bool(group and not number and fields["subject"] and
+                            re.search(r"(?i)практик", fields["subject"]))
             changes.append({
                 "date": None, "group": group, "subgroup": None, "pairs": numbers,
-                "action": "cancel" if numbers and group and not any(values) else "update" if numbers and group and not re.search(
+                "action": "practice" if practice else "cancel" if numbers and group and not any(values) else "update" if numbers and group and not re.search(
                     r"(?i)перенос|отмен|не\s+(?:будет|состоится)", quote) else "unknown",
                 **fields, "changed": changed, "quote": quote,
-                "review": not bool(numbers and group),
+                "review": not bool(practice or numbers and group),
             })
     return changes
 

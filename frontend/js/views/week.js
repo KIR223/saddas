@@ -59,9 +59,12 @@ export function renderWeekView(root, data, groupName) {
     1
   );
 
-  for (let pair = 1; pair <= maxPair; pair++) {
+  const hasDayEvents = [1,2,3,4,5,6].some(d => applySubstitutions(
+    filterByWeek(g.days[String(d)] || [], parity), data, groupName, d, dateForIsoWeekday(d)
+  ).some(l => l.pair === 0));
+  for (let pair = hasDayEvents ? 0 : 1; pair <= maxPair; pair++) {
     const timeCell = el('div', 'week-grid__time');
-    timeCell.appendChild(el('div', '', String(pair)));
+    timeCell.appendChild(el('div', '', pair === 0 ? 'Без номера' : String(pair)));
     grid.appendChild(timeCell);
 
     for (let d = 1; d <= 6; d++) {

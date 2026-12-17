@@ -160,6 +160,9 @@ def post_changes(record):
 
 
 def check_change(record, change):
+    if (record["result"].get("structured_pdf") and change["action"] == "practice"
+            and not change["pairs"] and change["subject"] and re.search(r"(?i)практик", change["subject"])):
+        return
     if change.get("_confirmed_dash") or (record["result"].get("structured_pdf") and change["action"] == "cancel"):
         return
     if change["review"] or change["action"] not in {"update", "cancel"} or not change["pairs"]:
@@ -261,6 +264,8 @@ def build_plan(conn, records):
                 "SELECT pair FROM lessons WHERE group_name=? AND day=? AND week=?",
                 (group, DAYS[target.weekday()], week)))
             pairs = change["pairs"]
+            if change["action"] == "practice":
+                pairs = [0]  # Separate dated event, no invented numbered pair.
             if change.get("_cancel_all"):
                 pairs = sorted(set(counts) | {k[2] for k in overrides if k[:2] == (target.isoformat(), group)})
             for pair in pairs:
