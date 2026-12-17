@@ -354,6 +354,33 @@ class ImportTests(unittest.TestCase):
             {("МХ-257", 5, "cancel"), ("КС-258", 3, "update"), ("КС-258", 4, "update")},
         )
 
+    def test_daytime_pdf_series_and_empty_cells(self):
+        pdf = self.directory / "14.12.pdf"
+        import pymupdf
+        doc = pymupdf.open()
+        doc.new_page()
+        doc.save(pdf)
+        # Verify parsing directly from the extracted row layout, including footer.
+        from extract import table_changes, group_blocks
+        tables = [
+            [["Группа", "Пара", "Замена", None, ""],
+             [None, None, "Дисциплина", "Преподаватель", "ауд"],
+             ["БО-254", "2,3", "", "", ""],
+             ["", "4", "История", "Петров", ""]],
+            [["", "", "", "Окно"]],
+        ]
+        rows = table_changes("Таблицы: " + json.dumps(tables))
+        self.assertEqual([(r["action"], r["pairs"]) for r in rows], [("cancel", [2,3]), ("update", [4])])
+        self.assertEqual(list(group_blocks("ЮР-2513/1,2\n6 БЖ Грук 215")),
+                         [(1,"ЮР-2513/1","6 БЖ Грук 215"), (1,"ЮР-2513/2","6 БЖ Грук 215")])
+        from plan import choose_date
+        record = {"published": "2026-12-13T14:56:00+03:00", "order": 0, "text": "БО-254\n2 История",
+                  "visual": False, "result": {"is_pdf": False, "header_date": None}}
+        target, reason = choose_date(record, change("БО-254",[2],"2 История",subject="История"),
+                                    [(("2026-12-13T12:41:00+03:00",0), __import__("datetime").date(2026,12,14))])
+        self.assertEqual(target.isoformat(), "2026-12-14")
+        self.assertEqual(reason,"дата последнего PDF")
+
     @unittest.skipUnless(os.getenv("MAX_SAMPLE_EXPORT"), "Требуется исходная выгрузка MAX")
     def test_supplied_export_and_four_pdfs(self):
         export = Path(os.environ["MAX_SAMPLE_EXPORT"])
