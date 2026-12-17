@@ -9,8 +9,10 @@ from contextlib import closing
 from datetime import date, datetime
 from pathlib import Path
 
-from extract import PARSER_REVISION, candidate, extract, fingerprint, read_attachments
+from extract import candidate, extract, fingerprint, read_attachments
 from plan import build_plan, published_at
+
+PARSER_VERSION = "2026-12-17-row-series-v1"
 
 HERE = Path(__file__).resolve().parent
 BACKEND = HERE.parent / "backend"
@@ -117,7 +119,7 @@ def prepare(export, pdf_dir, previous, live, parser=extract):
         ranks[stamp] += 1
         old = records.get(key)
         if (old is not None and old[0] == digest and old[1]["published"] == stamp
-                and old[1].get("parser_revision") == PARSER_REVISION):
+                and old[1].get("parser_version") == PARSER_VERSION and not old[1]["result"]["problems"]):
             records[key] = (digest, {**old[1], "identity": identity, "order": order})
             continue
         if old and any(path is None for _, path, _ in attachments):
@@ -129,7 +131,7 @@ def prepare(export, pdf_dir, previous, live, parser=extract):
         }
         records[key] = (digest, {
             "result": result, "published": stamp, "order": order, "identity": identity,
-            "parser_revision": PARSER_REVISION,
+            "parser_version": PARSER_VERSION,
             "text": post["text"] if selected else "",
             "files": [media.get("name") or media.get("type") for media, _, _ in attachments],
             "visual": any(media.get("type") == "photo" for media, _, _ in attachments),
@@ -156,14 +158,27 @@ def cached_parser(post, attachments):
     selectors = [os.getenv(key) for key in ("MODEL_PROVIDER", "MODEL_NAME", "MODEL_ENDPOINT", "YANDEX_FOLDER_ID")]
     from hashlib import sha256
     from extract import SCHEMA, PROMPT
-    key = sha256(dumps([PARSER_REVISION, selectors, SCHEMA, PROMPT, fingerprint(post, attachments)]).encode()).hexdigest()
+    key = sha256(dumps([PARSER_VERSION, selectors, SCHEMA, PROMPT, fingerprint(post, attachments)]).encode()).hexdigest()
     directory = Path(os.getenv("MAX_WORK_DIR", HERE / "work")) / "extractions"
     destination = directory / (key + ".json")
     if destination.exists():
         return json.loads(destination.read_text())
-    result = extract(post, attachments)
+    def line_model(content):
+        from extract import make_request
+        line_key = sha256(dumps([PARSER_VERSION, selectors, content]).encode()).hexdigest()
+        line_dir = Path(os.getenv("MAX_WORK_DIR", HERE / "work")) / "line-cache"
+        line_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        path = line_dir / (line_key + ".json")
+        if path.exists():
+            return json.loads(path.read_text())
+        response = make_request(content)
+        if response.get("changes"):
+            write_json(path, response)
+        return response
+    result = extract(post, attachments, model=line_model)
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    write_json(destination, result)
+    if not result["problems"]:
+        write_json(destination, result)
     return result
 
 

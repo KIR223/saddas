@@ -13,14 +13,11 @@ from jsonschema import validate
 
 fitz.set_messages(stream=sys.stderr)
 
-# Bump when extract/plan semantics change so stored MAX posts are re-parsed.
-PARSER_REVISION = 3
-
-GROUP = r"[А-ЯЁA-Z]{2,6}\s*[-–—]\s*\d{2,5}(?:\s*/\s*\d+)?"
-GROUP_LINE = re.compile(rf"(?im)^\s*{GROUP}[ \t]*$")
+GROUP = r"(?:[А-ЯЁA-Z]{2,6}\s*[-–— ]\s*)?\d{2,5}(?:\s*[/–—-]\s*\d+(?:\s*,\s*\d+)*)?"
 GROUP_CANCEL_LINE = re.compile(rf"(?im)^\s*({GROUP})\s*[-–—]\s*$")
 CANCEL_ALL_LINE = re.compile(r"^[ \t]*[-–—][ \t]*$")
-PAIR_LINE = re.compile(r"(?m)^[ \t]*(?:пара[ \t]+)?\d{1,2}(?:[ \t]*[,–—-][ \t]*\d{1,2})*(?=[ \t–—-]|$)", re.I)
+GROUP_LINE = re.compile(rf"(?im)^\s*{GROUP}[ \t]*$")
+PAIR_LINE = re.compile(r"(?m)^[ \t]*(?:пара[ \t]+)?\d{1,2}(?:[ \t]*[,–—-][ \t]*\d{1,2})*(?=[ \t–—А-Яа-яЁё-]|$)", re.I)
 NOTICE = re.compile(r"(?i)\b(?:распоряжение|замен[аы]|изменения)\s+(?:в\s+группах|в\s+расписании|на\s+\d|учебных)")
 DATE = r"\d{1,2}\.\d{1,2}(?:\.\d{4})?"
 PDF_NAME = re.compile(rf"(?i)(?<!\d)({DATE})(?!\d)")
@@ -56,22 +53,18 @@ header_date — числовая дата действия из заголовк
 или номер исходной пары из колонки, если там указан перенос на другую пару. Перенос пометь review.
 В changed перечисли только явно изменённые поля, в том числе при явной очистке поля (null).
 Неизвестные значения — null без changed. Номера пар — целые числа. Для практики без пары — practice и [].
-Отмену извлекай только при явной формулировке. «4-» / «3,4-» / «4-5-» и строка из одного тире после кода группы
-обрабатываются правилами сервиса — для них верни changes: [] без выдуманных пар.
+Отмену извлекай только при явной формулировке. «4-» / «3,4-» — unknown и review.
 quote — буквальный фрагмент, начиная с номера или списка номеров пары и включая изменение. Любую неоднозначность пометь review.
-Не добавляй пары, которых нет в тексте. Верни только JSON по схеме, без Markdown.
+Верни только JSON по схеме, без Markdown.
 """
 
 
 def selected_media(post):
     text = post["text"]
-    sign = bool((GROUP_LINE.search(text) and PAIR_LINE.search(text)) or NOTICE.search(text) or HEADER.search(text)
-                or has_group_cancel(text))
+    sign = bool((GROUP_LINE.search(text) and PAIR_LINE.search(text)) or NOTICE.search(text) or HEADER.search(text))
     for attachment in post.get("media", []):
         name = attachment.get("name", "")
-        lower = name.lower()
-        if (lower.endswith((".pdf", ".xlsx", ".xlsm"))
-                or re.search(r"(?i)расписан|распоряж|замен", name)):
+        if name.lower().endswith(".pdf") or re.search(r"(?i)расписан|распоряж|замен", name):
             yield attachment
         elif attachment.get("type") == "photo" and (sign or not text.strip()):
             yield attachment
@@ -79,17 +72,9 @@ def selected_media(post):
             yield attachment
 
 
-def has_group_cancel(text):
-    if GROUP_CANCEL_LINE.search(text):
-        return True
-    return any(cancel_all_line(line) for _, _, line in group_blocks(text))
-
-
 def candidate(post):
-    text = post["text"]
-    return bool(list(selected_media(post)) or NOTICE.search(text) or
-                (GROUP_LINE.search(text) and PAIR_LINE.search(text)) or
-                has_group_cancel(text))
+    return bool(list(selected_media(post)) or NOTICE.search(post["text"]) or
+                (GROUP_LINE.search(post["text"]) and PAIR_LINE.search(post["text"])))
 
 
 def attachment_path(media, root, pdf_dir):
@@ -129,61 +114,60 @@ def pair_numbers(numbering):
     return list(dict.fromkeys(result))
 
 
-def cancel_all_line(line):
-    """Bare dash after a group means the group has no pairs that day."""
-    return bool(CANCEL_ALL_LINE.fullmatch(line.strip()))
-
-
 def dash_pairs(line):
     stripped = line.strip()
-    if cancel_all_line(stripped):
-        return []
     if stripped[-1:] not in {"-", "–", "—"}:
         return []
     match = PAIR_PREFIX.fullmatch(stripped[:-1].rstrip())
     return pair_numbers(match[1]) if match else []
 
 
-def group_blocks(text):
-    group = None
-    for order, line in enumerate(text.splitlines()):
-        raw = line.strip()
-        if not raw:
-            continue
-        inline = GROUP_CANCEL_LINE.fullmatch(raw)
-        if inline:
-            yield order, inline.group(1), "-"
-            group = inline.group(1)
-            continue
-        if re.fullmatch(GROUP, raw, re.I):
-            group = raw
-        elif group:
-            yield order, group, raw
+def group_codes(value):
+    compact = re.sub(r"\s+", "", value).upper().replace("–", "-").replace("—", "-")
+    match = re.fullmatch(r"([А-ЯЁA-Z]{2,6})-?(\d{2,5})(?:[/-](\d+(?:,\d+)*))?", compact)
+    if not match:
+        # A missing prefix is resolved only against a unique active DB group.
+        match = re.fullmatch(r"(\d{2,5})(?:/(\d+(?:,\d+)*))?", compact)
+        if not match:
+            return []
+        base, subgroups = match.groups()
+    else:
+        prefix, number, subgroups = match.groups()
+        base = f"{prefix}-{number}"
+    return [f"{base}/{sub}" for sub in subgroups.split(",")] if subgroups else [base]
+
+
+def cancel_all_line(line):
+    return bool(CANCEL_ALL_LINE.fullmatch(line.strip()))
 
 
 def dash_instruction(line):
-    if cancel_all_line(line):
-        return "all"
-    pairs = dash_pairs(line)
-    return pairs or None
+    return "all" if cancel_all_line(line) else dash_pairs(line) or None
+
+
+def group_blocks(text):
+    groups = []
+    for order, line in enumerate(text.splitlines()):
+        line = line.strip()
+        inline = GROUP_CANCEL_LINE.fullmatch(line)
+        if inline:
+            groups = group_codes(inline[1])
+            for group in groups:
+                yield order, group, "-"
+        elif re.fullmatch(GROUP, line, re.I) and not re.fullmatch(r"\d{1,2}", line):
+            groups = group_codes(line)
+        elif groups and line:
+            for group in groups:
+                yield order, group, line
 
 
 def text_dash_only(text):
     blocks = list(group_blocks(text))
-    if not blocks or not all(dash_instruction(line) for _, _, line in blocks):
-        return False
-    for line in text.splitlines():
-        raw = line.strip()
-        if (not raw or HEADER.fullmatch(raw) or re.fullmatch(GROUP, raw, re.I)
-                or GROUP_CANCEL_LINE.fullmatch(raw)):
-            continue
-        if not dash_instruction(raw):
-            return False
-    return True
+    return bool(blocks) and all(dash_instruction(line) for _, _, line in blocks)
 
 
 def schedule_table_changes(tables):
-    """Parse five-column disposition tables. Empty/yellow pair rows mean cancel."""
+    """Use only the original five-column layout, preserving row boundaries."""
     if not tables or len(tables[0]) < 2:
         return None
     headings = " ".join(cell or "" for row in tables[0][:2] for cell in row).casefold()
@@ -192,10 +176,11 @@ def schedule_table_changes(tables):
 
     changes, group = [], None
     for table in tables:
-        # Footer legends like «Окно» often come as a short junk table — skip them.
-        if not table or any(len(row) != 5 for row in table):
-            continue
         for index, row in enumerate(table):
+            if len(row) != 5:
+                if all(not cell or str(cell).strip().casefold() == "окно" for cell in row):
+                    continue
+                return None
             name, number, *values = [" ".join((cell or "").split()) for cell in row]
             if (index < 2 and (name.casefold() == "группа" or values[0].casefold() == "дисциплина")):
                 continue
@@ -207,32 +192,20 @@ def schedule_table_changes(tables):
                 continue
             numbered = re.fullmatch(PAIR_PREFIX, number)
             numbers = pair_numbers(numbered[1]) if numbered else []
-            # Numbered pair with empty discipline/teacher/room = no lesson that slot
-            # (yellow window or blank white cell in the source sheet/PDF).
-            if number and not any(values):
-                if not numbers or not group:
-                    return None
-                changes.append({
-                    "date": None, "group": group, "subgroup": None, "pairs": numbers,
-                    "action": "cancel", **dict.fromkeys(FIELDS), "changed": [],
-                    "quote": f"{number}-", "review": False, "_confirmed_dash": True,
-                })
-                continue
             quote = " ".join(v for v in [number, *values] if v)
             fields = dict(zip(FIELDS, (value or None for value in values)))
             changed = [field for field, value in fields.items() if value is not None]
             changes.append({
                 "date": None, "group": group, "subgroup": None, "pairs": numbers,
-                "action": "update" if numbers and group and not re.search(
+                "action": "cancel" if numbers and group and not any(values) else "update" if numbers and group and not re.search(
                     r"(?i)перенос|отмен|не\s+(?:будет|состоится)", quote) else "unknown",
                 **fields, "changed": changed, "quote": quote,
                 "review": not bool(numbers and group),
             })
-    return changes or None
+    return changes
 
 
 def table_changes(pdf_text):
-    """Use only the original five-column layout, preserving row boundaries."""
     tables = [table for line in pdf_text.splitlines() if line.startswith("Таблицы: ")
               for table in json.loads(line.removeprefix("Таблицы: "))]
     return schedule_table_changes(tables)
@@ -335,26 +308,54 @@ def extract(post, attachments, model=make_request):
             pdf_text += "\n" + page_text
             images.extend(rendered)
         elif suffix in {".xlsx", ".xlsm"}:
-            sheet_text, sheet_changes = read_excel(path)
+            sheet_text, structured = read_excel(path)
             pdf_text += "\n" + sheet_text
-            if sheet_changes is not None and len(attachments) == 1:
-                structured = sheet_changes
-            elif sheet_changes is None:
-                problems.append(f"Excel-распоряжение не разобрано: {name}")
         elif suffix in {".jpg", ".jpeg", ".png", ".webp"}:
             images.append(image_part(path.read_bytes(), suffix[1:]))
         else:
             problems.append(f"Формат требует проверки: {name}")
     answer = {"header_date": None, "changes": []}
-    if structured is None and is_pdf and len(attachments) == 1 and not images:
+    if is_pdf and len(attachments) == 1:
         structured = table_changes(pdf_text)
     if not problems and structured is not None:
         answer["changes"] = structured
-    elif not problems and not (not attachments and text_dash_only(text)):
+    elif not problems and not attachments:
+        blocks = list(group_blocks(text))
+        seen = {}
+        for order, group, line in blocks:
+            number = PAIR_PREFIX.match(line)
+            if dash_instruction(line):
+                continue
+            if number is None:
+                problems.append(f"Строка без номера пары: {group} → {line}")
+                continue
+            if (group, line) in seen:
+                continue
+            seen[group, line] = True
+            response = None
+            for attempt in range(2):
+                response = model([{"type": "text", "text": group + "\n" + line}])
+                validate(response, SCHEMA)
+                if response["changes"]:
+                    break
+            expected = pair_numbers(number[1])
+            matched = []
+            for item in response["changes"]:
+                if set(item["pairs"]) != set(expected):
+                    continue
+                item = {**item, "group": group, "subgroup": None, "quote": line,
+                        "date": None, "changed": [f for f in FIELDS if item[f] is not None]}
+                if all(re.sub(r"\s+", "", str(item[f])).casefold() in
+                       re.sub(r"\s+", "", line).casefold() for f in item["changed"]):
+                    matched.append(item)
+            if len(matched) == 1:
+                answer["changes"].append(matched[0])
+            else:
+                problems.append(f"Не разобрана строка: {group} → {line}")
+    elif not problems:
         content = [{"type": "text", "text": f"Текст поста:\n{text}\n\nСодержимое PDF:\n{pdf_text}"}, *images]
         answer = model(content)
         validate(answer, SCHEMA)
         if not answer["changes"]:
             problems.append("В кандидате не удалось выделить ни одной правки")
-    return {**answer, "structured_pdf": structured is not None, "is_pdf": is_pdf,
-            "pdf_names": pdf_names, "pdf_text": pdf_text, "problems": problems}
+    return {**answer, "partial": bool(answer["changes"]) and not attachments, "structured_pdf": structured is not None, "is_pdf": is_pdf, "pdf_names": pdf_names, "pdf_text": pdf_text, "problems": problems}

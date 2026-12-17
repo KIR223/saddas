@@ -369,8 +369,8 @@ class ImportTests(unittest.TestCase):
         self.assertEqual({d["date"] for d in decisions if d["files"]},
                          {"2026-12-08", "2026-12-09", "2026-12-10", "2026-12-11"})
         self.assertTrue(any(d["date"] == "2026-12-11" and d["group"] == "КС-258" and
-                            d["date_reason"] == "вечернее распоряжение той же серии" for d in decisions))
+                            d["date_reason"] == "дата последнего PDF" for d in decisions))
         self.assertTrue(any(d["date"] == "2026-12-11" and d["group"] == "БО-254" and
-                            d["date_reason"] == "время публикации по Москве" for d in decisions))
+                            d["date_reason"] == "дата последнего PDF" for d in decisions))
         self.assertTrue(any(d["date"] == "2026-12-07" and d["date_reason"] == "явная дата"
                             for d in [*decisions, *report["review"]]))

@@ -1,7 +1,7 @@
 import { chromium } from 'playwright';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { copyFile, readFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createInterface } from 'node:readline/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -224,6 +224,19 @@ async function saveAttachments(tab, post, directory, index) {
         !/расписан|распоряж|замен|^[а-яё]{2,6}[-–—]\d{2,5}/imu.test(attachment.name + '\n' + post.text)) continue;
     const file = `${index}-${ordinal}${extension.toLowerCase()}`;
     const path = join(directory, file);
+    const cacheDir = join(work, 'attachments');
+    await mkdir(cacheDir, { recursive: true, mode: 0o700 });
+    const cacheKey = createHash('sha256').update(JSON.stringify([
+      post.id, post.displayDate, post.displayTime, post.text, attachment.name, ordinal,
+    ])).digest('hex');
+    const cached = join(cacheDir, cacheKey + extension.toLowerCase());
+    try {
+      await copyFile(cached, path);
+      attachment.savedAs = file;
+      continue;
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
     try {
       const current = await node.evaluate(element => ({
         text: element.querySelector('[data-message-markup]')?.innerText.trim() || '',
@@ -236,13 +249,27 @@ async function saveAttachments(tab, post, directory, index) {
         const tile = node.locator('.media .tile').nth(attachment.index);
         await tile.screenshot({ path, timeout: 5000 });
       } else {
-        const button = node.locator('.attaches button').nth(attachment.index)
-          .filter({ hasText: attachment.name });
-        const [download] = await Promise.all([
-          tab.waitForEvent('download', { timeout: 12000 }), button.click({ timeout: 5000 }),
-        ]);
-        await download.saveAs(path);
+        let complete = false;
+        for (let attempt = 0; attempt < 3 && !complete; attempt++) {
+          const button = tab.locator(selector).filter({ hasText: attachment.name })
+            .locator('.attaches button').filter({ hasText: attachment.name });
+          try {
+            const [download] = await Promise.all([
+              tab.waitForEvent('download', { timeout: 15000 }),
+              button.last().click({ timeout: 5000 }),
+            ]);
+            await download.saveAs(path);
+            if (extension.toLowerCase() === '.pdf' && !(await readFile(path)).subarray(0, 5).equals(Buffer.from('%PDF-'))) {
+              throw new Error('Вместо PDF получен другой файл');
+            }
+            complete = true;
+          } catch (error) {
+            if (attempt === 2) throw error;
+            await delay(700);
+          }
+        }
       }
+      await copyFile(path, cached);
       attachment.savedAs = file;
     } catch (error) {
       console.error(`Вложение ${attachment.name || 'фото'} недоступно (${error.name})`);
@@ -341,7 +368,7 @@ try {
       } else if (current === 'channel') {
         loginObservations = 0;
         lastScreen = current;
-        batch = await mkdtemp(join(work, captureOnly ? 'capture-' : 'snapshot-'));
+        batch = await mkdtemp(join(work, captureOnly ? 'capture-' : 'archive-'));
         const file = await snapshot(tab, batch);
         const channelUrl = webUrl(tab.url());
         if (!channelUrl) throw new Error('Вкладка покинула веб-версию MAX');
@@ -387,7 +414,7 @@ try {
       }
       sleepSeconds = lastScreen === 'login' ? 15 : interval;
     } finally {
-      if (batch) await rm(batch, { recursive: true, force: true });
+      // Archives retain source posts and attachments for recovery and audits.
     }
     if (!stopped && !disconnected) {
       await delay(sleepSeconds * 1000, undefined, { signal: wake.signal }).catch(error => {
