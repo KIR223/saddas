@@ -23,15 +23,10 @@ jobs:
             git fetch origin main
             git checkout -B main
             git reset --hard origin/main
-            # Снять зависшие buildkit-сборки, чтобы сайт снова поднялся.
-            docker buildx prune -f || true
-            # Поднять backend/frontend без пересборки.
-            docker compose -f docker-compose.yml up -d --no-build
-            # max-schedule: сначала без build; если образа нет — тогда собрать.
             if [ -f compose.max.yml ] && [ -f max-schedule/.env ]; then
-              if ! docker compose -f docker-compose.yml -f compose.max.yml up -d --no-build; then
-                docker compose -f docker-compose.yml -f compose.max.yml build max-schedule
-                docker compose -f docker-compose.yml -f compose.max.yml up -d
-              fi
+              docker compose -f docker-compose.yml -f compose.max.yml stop -t 25 max-schedule
+              COMPOSE_PARALLEL_LIMIT=1 docker compose -f docker-compose.yml -f compose.max.yml build
+              docker compose -f docker-compose.yml -f compose.max.yml up -d --no-build
+            else
+              docker compose up -d --build
             fi
-            docker compose -f docker-compose.yml ps
