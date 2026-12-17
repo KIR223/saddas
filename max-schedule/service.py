@@ -119,7 +119,8 @@ def prepare(export, pdf_dir, previous, live, parser=extract):
         ranks[stamp] += 1
         old = records.get(key)
         if (old is not None and old[0] == digest and old[1]["published"] == stamp
-                and old[1].get("parser_version") == PARSER_VERSION and not old[1]["result"]["problems"]):
+                and old[1].get("parser_version") == PARSER_VERSION and not old[1]["result"]["problems"]
+                and (old[1]["result"]["is_pdf"] or not any(c.get("review") for c in old[1]["result"]["changes"]))):
             records[key] = (digest, {**old[1], "identity": identity, "order": order})
             continue
         if old and any(path is None for _, path, _ in attachments):
@@ -162,7 +163,9 @@ def cached_parser(post, attachments):
     directory = Path(os.getenv("MAX_WORK_DIR", HERE / "work")) / "extractions"
     destination = directory / (key + ".json")
     if destination.exists():
-        return json.loads(destination.read_text())
+        cached = json.loads(destination.read_text())
+        if not any(item.get("review") for item in cached["changes"]):
+            return cached
     def line_model(content):
         from extract import make_request
         line_key = sha256(dumps([PARSER_VERSION, selectors, content]).encode()).hexdigest()
@@ -170,16 +173,18 @@ def cached_parser(post, attachments):
         line_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         path = line_dir / (line_key + ".json")
         if path.exists():
-            return json.loads(path.read_text())
+            cached = json.loads(path.read_text())
+            if not any(item.get("review") for item in cached["changes"]):
+                return cached
         from jsonschema import validate
         response = make_request(content)
         validate(response, SCHEMA)
-        if response.get("changes"):
+        if response.get("changes") and not any(item.get("review") for item in response["changes"]):
             write_json(path, response)
         return response
     result = extract(post, attachments, model=line_model)
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if not result["problems"]:
+    if not result["problems"] and not any(item.get("review") for item in result["changes"]):
         write_json(destination, result)
     return result
 

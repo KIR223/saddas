@@ -55,6 +55,7 @@ header_date — числовая дата действия из заголовк
 Неизвестные значения — null без changed. Номера пар — целые числа. Для практики без пары — practice и [].
 Отмену извлекай только при явной формулировке. «4-» / «3,4-» — unknown и review.
 quote — буквальный фрагмент, начиная с номера или списка номеров пары и включая изменение. Любую неоднозначность пометь review.
+Сокращённые названия предметов (например БДД, БЖ, ОАиПр) сохраняй буквально: само сокращение не требует review. «6 БДД Живов» — update предмета БДД и преподавателя Живов.
 Верни только JSON по схеме, без Markdown.
 """
 
@@ -336,7 +337,7 @@ def extract(post, attachments, model=make_request):
             for attempt in range(2):
                 response = model([{"type": "text", "text": group + "\n" + line}])
                 validate(response, SCHEMA)
-                if response["changes"]:
+                if response["changes"] and not any(item["review"] for item in response["changes"]):
                     break
             expected = pair_numbers(number[1])
             matched = []
