@@ -288,7 +288,7 @@ async function snapshot(tab, directory) {
     for (const post of (await visible(tab)).reverse()) {
       const normalized = post.text.normalize('NFKC').replace(/\s+/gu, ' ').trim();
       const key = post.id ?? createHash('sha256').update(JSON.stringify([
-        post.datetime, post.displayTime, normalized, post.media.map(m => m.name ?? m.type),
+        post.datetime, post.displayDate, post.displayTime, normalized, post.media.map(m => m.name ?? m.type),
       ])).digest('hex');
       if (seen.has(key)) {
         seen.get(key).displayDate ||= post.displayDate;
