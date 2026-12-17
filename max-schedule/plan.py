@@ -69,7 +69,7 @@ def choose_date(record, change, evening_pdfs):
     for value in model_dates:
         if not value:
             continue
-        if not result["is_pdf"] and not record["visual"]:
+        if not result["is_pdf"] and not result.get("structured_pdf") and not record["visual"]:
             source = record["text"] if value == result["header_date"] else change["quote"]
             if not re.search(rf"(?<![\d.]){re.escape(value)}(?![\d.])", source):
                 raise ValueError("Дата модели отсутствует в источнике")
@@ -172,7 +172,7 @@ def check_change(record, change):
     result = record["result"]
     if result["is_pdf"] and not result.get("structured_pdf"):
         raise ValueError("Для PDF не подтверждена связь полей с одной строкой")
-    if not result["is_pdf"] and not record["visual"]:
+    if not result["is_pdf"] and not result.get("structured_pdf") and not record["visual"]:
         match = matching_line(group_blocks(record["text"]), change, quoted_pairs)
         if match is None:
             raise ValueError("Фрагмент не найден в блоке указанной группы")
@@ -282,5 +282,5 @@ def build_plan(conn, records):
                         row["values"][field] = change[field] or ""
                         row["sources"][field] = evidence
                 decisions.append({**evidence, "group": group, "pair": pair,
-                                  "action": change["action"], "fields": {f: change[f] for f in change["changed"]}})
+                                  "action": change["action"], "cancel_all": bool(change.get("_cancel_all")), "fields": {f: change[f] for f in change["changed"]}})
     return overrides, decisions, reviews

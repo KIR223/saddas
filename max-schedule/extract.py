@@ -64,7 +64,7 @@ def selected_media(post):
     sign = bool((GROUP_LINE.search(text) and PAIR_LINE.search(text)) or NOTICE.search(text) or HEADER.search(text))
     for attachment in post.get("media", []):
         name = attachment.get("name", "")
-        if name.lower().endswith(".pdf") or re.search(r"(?i)расписан|распоряж|замен", name):
+        if name.lower().endswith((".pdf", ".xlsx", ".xlsm")) or re.search(r"(?i)расписан|распоряж|замен", name):
             yield attachment
         elif attachment.get("type") == "photo" and (sign or not text.strip()):
             yield attachment
@@ -73,7 +73,7 @@ def selected_media(post):
 
 
 def candidate(post):
-    return bool(list(selected_media(post)) or NOTICE.search(post["text"]) or
+    return bool(text_dash_only(post["text"]) or list(selected_media(post)) or NOTICE.search(post["text"]) or
                 (GROUP_LINE.search(post["text"]) and PAIR_LINE.search(post["text"])))
 
 
