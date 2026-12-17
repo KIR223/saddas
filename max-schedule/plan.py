@@ -54,7 +54,9 @@ def pdf_date(result, published):
     if result["header_date"]:
         observed.add(numeric_date(result["header_date"], published))
     filenames = {numeric_date(d, published) for d in result["pdf_names"]}
-    dates = observed | filenames
+    # The channel names each document for its target day. Headers may be
+    # copied from yesterday's document, so a unique filename takes priority.
+    dates = filenames or observed
     if len(dates) > 1:
         raise ValueError("Дата заголовка PDF расходится с датой файла")
     return next(iter(dates), None)
@@ -65,7 +67,7 @@ def choose_date(record, change, evening_pdfs):
     result = record["result"]
     day = stamp.date()
     literal = {numeric_date(d, day) for d in HEADER.findall(record["text"])}
-    model_dates = () if change.get("_confirmed_dash") else (result["header_date"], change["date"])
+    model_dates = () if change.get("_confirmed_dash") or result["is_pdf"] else (result["header_date"], change["date"])
     for value in model_dates:
         if not value:
             continue
@@ -218,6 +220,12 @@ def build_plan(conn, records):
             try:
                 stamp = datetime.fromisoformat(record["published"])
                 target = pdf_date(result, stamp.date())
+                heading = result["pdf_text"].split("Группа", 1)[0][:2000]
+                header_days = {date(int(y), MONTHS.index(m.lower()) + 1, int(d))
+                               for d, m, y in PDF_HEADING.findall(heading)}
+                if result["pdf_names"] and header_days and header_days != {target}:
+                    reviews.append({**source, "date": target.isoformat(), "warning": True,
+                                    "reason": "Дата заголовка PDF отличается; использована дата имени файла"})
                 if target is not None:
                     evening.append(((record["published"], record.get("order", 0)), target))
             except ValueError as exc:

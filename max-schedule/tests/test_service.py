@@ -394,6 +394,16 @@ class ImportTests(unittest.TestCase):
         self.assertEqual(target.isoformat(), "2026-12-14")
         self.assertEqual(reason,"дата последнего PDF")
 
+    def test_pdf_filename_overrides_stale_heading(self):
+        from plan import choose_date
+        result = {"is_pdf": True, "header_date": "15.12", "pdf_names": ["17.12"],
+                  "pdf_text": "на 15 декабря 2026 года Группа"}
+        record = {"published": "2026-12-16T16:18:00+03:00", "order": 0,
+                  "text": "17.12.pdf", "visual": False, "result": result}
+        target, _ = choose_date(record, {**change("БО-254", [2], "2 История", subject="История"),
+                                         "date": "15.12"}, [])
+        self.assertEqual(target.isoformat(), "2026-12-17")
+
     @unittest.skipUnless(os.getenv("MAX_SAMPLE_EXPORT"), "Требуется исходная выгрузка MAX")
     def test_supplied_export_and_four_pdfs(self):
         export = Path(os.environ["MAX_SAMPLE_EXPORT"])
